@@ -1212,6 +1212,35 @@ def test_the_user_comes_before_the_first_words(pet, words):
     assert (words.taken, words.spoken) == ([], [])
 
 
+@pytest.mark.parametrize("answer", ["왔구나!", None])
+def test_first_words_wait_for_the_end_of_a_call(pet, words, answer):
+    pet.watcher.moment.emit(LONG_GAME)
+    pet.ears.speaking.emit()
+    pet.brain.answered.emit(answer) if answer else pet.brain.kept_quiet.emit()
+    assert not pet.ears.covered
+    assert pet.voice.said == []
+    pet.ears.heard.emit("모모야, 오늘 뭐 할까?", "ko")
+    assert pet.brain.asked[-1] == "모모야, 오늘 뭐 할까?"
+    assert (words.taken, pet.voice.said) == ([], [])
+
+
+@pytest.mark.parametrize("end", ["quiet", "heard"])
+def test_first_words_come_after_what_was_no_call(pet, words, end):
+    pet.watcher.moment.emit(LONG_GAME)
+    pet.ears.speaking.emit()
+    pet.brain.answered.emit("잠깐 쉬자!")
+    pet.ears.quiet.emit() if end == "quiet" else pet.ears.heard.emit("오늘 저녁 뭐 먹지", "ko")
+    assert pet.voice.said == ["잠깐 쉬자!"]
+    assert pet.brain.asked == [LONG_GAME.facts]
+    assert words.spoken == [LONG_GAME]
+
+
+def test_deleting_the_records_also_stops_the_first_words(pet, words):
+    pet.watcher.moment.emit(CAME_BACK)
+    pet._delete_activity()
+    assert (pet.state, pet._moment) == ("idle", None)
+
+
 def test_the_pet_does_not_speak_first_while_somebody_speaks(pet, words):
     pet.ears.speaking.emit()
     pet.watcher.moment.emit(CAME_BACK)
@@ -1292,7 +1321,7 @@ def test_recording_ends_even_when_the_choice_cannot_be_saved(pet, monkeypatch):
     monkeypatch.setattr(app.settings, "turn", fail)
     pet._recording.trigger()
     assert not pet.watcher.recording
-    assert "읽기 전용" in pet.bubble.text
+    assert "읽기 전용" in pet.bubble.text and "또 기록" in pet.bubble.text
     pet._on_settings_closed({})  # This reads the settings again, and the signs tell the truth.
     assert pet.watcher.recording and pet._recording.isChecked()
     assert "활동 기록 중" in pet.tray.toolTip()

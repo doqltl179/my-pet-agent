@@ -88,6 +88,7 @@ class Pet(QObject):
         self._may_look = True  # Claude may ask for the screen. A no lasts until a request or sleep.
         self._searching = False  # Claude searches the web for the answer.
         self._moment: Moment | None = None  # Claude thinks about what to say first.
+        self._words: str | None = None  # They wait until somebody has finished speaking.
         self._name_needed = False  # After these words the pet sleeps until it is called.
         self._hearing = False  # Somebody is speaking.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
@@ -312,6 +313,7 @@ class Pet(QObject):
 
     def _on_quiet(self) -> None:
         self._hearing = False
+        self._say_what_waits()
         if self.state == "open":
             self._talk_on.start(max(0, int((self._open_until - time.monotonic()) * 1000)))
 
@@ -319,6 +321,7 @@ class Pet(QObject):
         self._hearing = False
         if self._may_listen() and is_call(text):
             self._drop_moment()  # The user comes first.
+        self._say_what_waits()
         # A sentence can arrive after the user turned listening off.
         if not self._may_listen() or self.state not in ("idle", "open"):
             return
@@ -400,7 +403,10 @@ class Pet(QObject):
 
     def _end_moment(self, words: str = "") -> None:
         """Say Claude's words. Without any, only what went on for too long is told."""
-        moment, self._moment = self._moment, None
+        if self._hearing:  # It may become a call.
+            self._words = words
+            return
+        moment, self._moment, self._words = self._moment, None, None
         self.watcher.take(moment)
         if not words and moment.kind in TOO_LONG:
             words = TOO_LONG[moment.kind][self.ears.language]
@@ -412,10 +418,14 @@ class Pet(QObject):
         self._reply(words, aloud=not screen_reader_running())
         self._name_needed = moment.kind in TOO_LONG  # What a game or video says is not for Claude.
 
+    def _say_what_waits(self) -> None:
+        if self._words is not None:
+            self._end_moment(self._words)
+
     def _drop_moment(self) -> None:
         """The watcher does not learn of it, so the moment may come again."""
         if self._moment:
-            self._moment = None
+            self._moment = self._words = None
             self.brain.start()
             self._rest()
 
@@ -586,6 +596,8 @@ class Pet(QObject):
             settings.turn("record", on)
         except OSError as problem:
             news = f"활동 기록 설정을 저장하지 못했어. {problem.strerror or ''}".strip()
+            if not on:
+                news += "\n지금은 멈췄지만, 설정 창을 닫거나 나를 다시 켜면 또 기록할 거야."
         else:
             self.watcher.start()
             news = RECORDING if on else NOT_RECORDING
@@ -602,6 +614,7 @@ class Pet(QObject):
     def _delete_activity(self) -> None:
         if not sure(DELETE_RECORDS, "되돌릴 수 없습니다.", "모두 지우기"):
             return
+        self._drop_moment()  # It came from these records.
         try:
             self.watcher.forget()
             news = "활동 기록을 모두 지웠어."
