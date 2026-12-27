@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from my_pet_agent import eyes, memos, models, settings
 from my_pet_agent.brain import Brain, Question
-from my_pet_agent.call import NAME, is_call, is_japanese, is_only_name
+from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running
 from my_pet_agent.settings_window import SettingsWindow
@@ -18,7 +18,6 @@ from my_pet_agent.voice import speak
 from my_pet_agent.worker import Worker
 
 GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
-HOW_TO_CALL = {"ko": f"{NAME}야", "ja": "モモちゃん(모모짱)"}
 LISTENING = {"auto": "한국어와 일본어로", "ko": "한국어로", "ja": "일본어로"}
 LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
 SEARCH = {"ko": "찾아볼게!", "ja": "調べてみるね！"}  # Said at once, because a search takes a while.
@@ -51,10 +50,12 @@ class Pet(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.state = "idle"  # idle: dozes until called; open: hears everything; then thinking and talking.
-        self.window = PetWindow(NAME)
+        self._names = settings.names()
+        answer_to(self._names)
+        self.window = PetWindow(self._names["ko"])
         self.bubble = Bubble(self.window)
-        self.ears = Ears(NAME)
-        self.brain = Brain(NAME)
+        self.ears = Ears()
+        self.brain = Brain(self._names)
         self.voice = Worker()
         self.settings = SettingsWindow()
         self._ears_ready = self._voice_ready = self._greeted = False
@@ -111,7 +112,7 @@ class Pet(QObject):
         self.menu.addAction("종료", QApplication.quit)
         self.window.menu_wanted.connect(lambda at: self.menu.popup(at))
         self.tray = QSystemTrayIcon(self._icon())
-        self.tray.setToolTip(NAME)
+        self.tray.setToolTip(self._names["ko"])
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._on_tray)
 
@@ -159,7 +160,7 @@ class Pet(QObject):
         self._ears_ready = self._ears_news_waits = False
         self._loading.pop("ears", None)
         self._language = settings.language()
-        self.ears.start(self._language)
+        self.ears.start(self._language, self._names["ko"])
 
     def _on_ears_ready(self) -> None:
         self._ears_ready = True
@@ -175,11 +176,13 @@ class Pet(QObject):
         self._ears_news_waits = False
         if not self._listening.isChecked() or not self._bubble_is_free():
             return
-        how_to_call = HOW_TO_CALL[self.ears.language]
-        news = (
-            self._brain_problem or f"이제 {LISTENING[self._language]} 들을게. '{how_to_call}' 하고 불러 줘."
-        )
+        listening = f"이제 {LISTENING[self._language]} 들을게. '{self._how_to_call()}' 하고 불러 줘."
+        news = self._brain_problem or listening
         self.bubble.say(news, reading_seconds(news))
+
+    def _how_to_call(self) -> str:
+        # In Japanese a bare name is short enough to be missed more often.
+        return self._names["ko"] if self.ears.language == "ko" else f"{self._names['ja']}ちゃん"
 
     def _on_ears_failed(self, reason: str) -> None:
         self._listening.setChecked(False)
@@ -220,7 +223,7 @@ class Pet(QObject):
         if self._brain_problem:
             self.bubble.say(self._brain_problem)
             return
-        hello = f"준비됐어! '{HOW_TO_CALL[self.ears.language]}' 하고 불러 줘."
+        hello = f"준비됐어! '{self._how_to_call()}' 하고 불러 줘."
         if self._voice_problem:
             hello += f" 목소리는 못 내서 글로만 답할게. {self._voice_problem}"
         self.bubble.say(hello, reading_seconds(hello))
@@ -321,7 +324,7 @@ class Pet(QObject):
         self._watching = on
         self.window.set_watching(on)
         self._stop_looking.setEnabled(on)
-        self.tray.setToolTip(f"{NAME}: 화면 보기 켜짐" if on else NAME)
+        self.tray.setToolTip(self._names["ko"] + (": 화면 보기 켜짐" if on else ""))
         if not on:
             self.brain.forget_picture()
 
@@ -470,11 +473,25 @@ class Pet(QObject):
         QTimer.singleShot(ECHO_MS, self._on_settings_gone)
         if not self.voice.running or settings.chosen_voice() != self._clip:
             self._start_voice()
-        if self._listening.isChecked() and settings.language() != self._language:
+        renamed = settings.names() != self._names
+        if renamed:
+            self._rename()
+        if self._listening.isChecked() and (renamed or settings.language() != self._language):
             self.ears.stop()
             self._start_ears()
             if self._bubble_is_free():
                 self.bubble.say(GETTING_READY, LOADING_PAUSE_SECONDS)
+
+    def _rename(self) -> None:
+        self._names = settings.names()
+        answer_to(self._names)
+        self.window.rename(self._names["ko"])
+        self._watch(self._watching)  # The tray icon shows the name, too.
+        self.brain.rename(self._names)
+        if self.state != "thinking":  # An answer that is on its way still comes.
+            self.brain.start()
+        if self.state == "idle":
+            self.bubble.hide()  # It may still tell the old name.
 
     def _on_settings_gone(self) -> None:
         self._refresh()

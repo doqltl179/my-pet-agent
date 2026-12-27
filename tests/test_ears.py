@@ -2,6 +2,7 @@
 
 import contextlib
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -14,13 +15,13 @@ def listening(monkeypatch):
     monkeypatch.setattr(ears, "Listener", lambda *_: None)
     monkeypatch.setattr(ears, "SILENT_MICROPHONE_SECONDS", 0.3)
     monkeypatch.setattr(ears.sounddevice, "InputStream", lambda **_: contextlib.nullcontext())
-    return ears.Ears("모모")
+    return ears.Ears()
 
 
 def test_a_lost_microphone_is_reported(listening):
     problems = []
     listening.failed.connect(problems.append)
-    listening._run(listening._stopped, "auto")
+    listening._run(listening._stopped, "auto", "모모")
     assert problems == ["마이크 소리가 끊겼습니다."]
 
 
@@ -29,7 +30,7 @@ def test_a_microphone_lost_after_turning_listening_off_is_not(listening):
     listening.failed.connect(problems.append)
     while_waiting = threading.Timer(0.05, listening.stop)
     listening.ready.connect(while_waiting.start)
-    listening._run(listening._stopped, "auto")
+    listening._run(listening._stopped, "auto", "모모")
     assert problems == []
 
 
@@ -44,7 +45,7 @@ def test_ears_turned_off_during_a_download_stay_silent(listening, monkeypatch):
         progress(2.0, 4.0)
 
     monkeypatch.setattr(ears, "Listener", download)
-    listening._run(listening._stopped, "auto")
+    listening._run(listening._stopped, "auto", "모모")
     assert told == [(1.0, 4.0)]
 
 
@@ -81,3 +82,14 @@ def test_each_sentence_is_written_down_in_its_language(listener, japanese, so_fa
 def test_a_cough_is_not_a_japanese_sentence(listener):
     listener._korean, listener._japanese = None, Recognizer(" .", "<|en|>")
     assert listener.read(None, "ja") == ("", "ja")
+
+
+@pytest.mark.parametrize(("name", "called"), [("초코", "초코야"), ("달콩", "달콩아")])
+def test_the_recognizer_expects_the_name(monkeypatch, tmp_path, name, called):
+    (tmp_path / "tokens.txt").write_text("a 1\n", encoding="utf-8")
+    monkeypatch.setattr(ears, "HOME", tmp_path / "home")
+    monkeypatch.setattr(ears.models, "fetch", lambda *_: tmp_path)
+    monkeypatch.setattr(ears.models, "HEAR_FILES", ("encoder", "decoder", "joiner", "tokens.txt"))
+    monkeypatch.setattr(ears.sherpa_onnx.OfflineRecognizer, "from_transducer", lambda **options: options)
+    options = ears._korean(name, lambda done, total: None)
+    assert Path(options["hotwords_file"]).read_text(encoding="utf-8").split() == [called, name]

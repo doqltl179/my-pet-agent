@@ -5,22 +5,25 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import app, pet_window, settings
+from my_pet_agent.call import is_call
 
 
 class FakeEars(QObject):
     ready, speaking, quiet, heard, failed = Signal(), Signal(), Signal(), Signal(str, str), Signal(str)
     loading = Signal(float, float)
 
-    def __init__(self, name):
+    def __init__(self):
         super().__init__()
         self.covered = False
         self.on = False
         self.language = "ko"
         self.started = []
+        self.names = []
 
-    def start(self, language):
+    def start(self, language, name):
         self.on = True
         self.started.append(language)
+        self.names.append(name)
 
     def stop(self):
         self.on = False
@@ -36,8 +39,10 @@ class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
     noted, searching, wants_to_look = Signal(str, str), Signal(str), Signal()
 
-    def __init__(self, name):
+    def __init__(self, names):
         super().__init__()
+        self.names = names
+        self.started = 0
         self.asked = []
         self.languages = []
         self.pictures = []
@@ -46,8 +51,11 @@ class FakeBrain(QObject):
         self.shown = []
         self.forgotten = 0
 
+    def rename(self, names):
+        self.names = names
+
     def start(self):
-        pass
+        self.started += 1
 
     def close(self):
         pass
@@ -975,3 +983,60 @@ def test_a_picture_that_waits_is_dropped_when_looking_ends(pet, screen):
     pet._stop_looking.trigger()
     assert pet.brain.forgotten == dropped + 1
     assert pet.bubble.text == "…"
+
+
+def test_a_new_name_from_the_settings(pet):
+    settings.choose_name("ko", "초코")
+    settings.choose_name("ja", "チョコ")
+    pet._on_settings_closed()
+    assert pet.ears.names == ["모모", "초코"]
+    assert pet.window.windowTitle() == pet.window.accessibleName() == pet.tray.toolTip() == "초코"
+    assert (pet.brain.names["ko"], pet.brain.started) == ("초코", 2)
+    pet.ears.ready.emit()
+    pet._on_settings_gone()
+    assert "'초코' 하고 불러 줘" in pet.bubble.text
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    assert pet.brain.asked == []
+    pet.ears.heard.emit("초코, 뭐 해?", "ko")
+    assert pet.brain.asked == ["초코, 뭐 해?"]
+
+
+def test_how_to_call_it_in_japanese(pet):
+    settings.choose_name("ja", "チョコ")
+    settings.choose_language("ja")
+    pet._on_settings_closed()
+    pet.ears.language = "ja"
+    pet.ears.ready.emit()
+    pet._on_settings_gone()
+    assert "'チョコちゃん' 하고 불러 줘" in pet.bubble.text
+
+
+def test_the_same_names_change_nothing(pet):
+    pet._open_settings()
+    pet.settings.close()
+    assert (pet.ears.names, pet.brain.started) == (["모모"], 1)
+
+
+def test_a_new_name_does_not_lose_an_answer(pet):
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    settings.choose_name("ko", "초코")
+    pet._on_settings_closed()
+    assert (pet.brain.names["ko"], pet.brain.started) == ("초코", 1)
+    answer(pet)
+    assert pet.voice.said
+
+
+def test_the_new_name_also_works_while_not_listening(pet):
+    pet._listening.trigger()
+    settings.choose_name("ko", "초코")
+    pet._on_settings_closed()
+    assert pet.ears.names == ["모모"]
+    pet._listening.trigger()
+    assert pet.ears.names == ["모모", "초코"]
+
+
+def test_a_stored_name_is_used_from_the_start(new_pet):
+    settings.choose_name("ko", "초코")
+    pet = app.Pet()
+    assert pet.window.windowTitle() == pet.brain.names["ko"] == "초코"
+    assert is_call("초코, 뭐 해?")

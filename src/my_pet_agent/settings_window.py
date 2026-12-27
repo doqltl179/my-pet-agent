@@ -6,6 +6,7 @@ from pathlib import Path
 import sounddevice
 import soundfile
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -28,6 +29,10 @@ from my_pet_agent.worker import Worker
 
 ABOUT_MAKING = (
     "30초쯤 걸립니다. 처음에는 약 4.5GB 모델도 내려받습니다. 적은 설명은 Claude가 영어로 다듬습니다."
+)
+ABOUT_NAMES = (
+    "창을 닫으면 바뀝니다. 흔한 낱말은 피하세요. 부르지 않았을 때 대답하거나, "
+    "일본어에서는 한자로 받아 적혀 불러도 알아듣지 못할 수 있습니다."
 )
 
 
@@ -53,6 +58,16 @@ class SettingsWindow(QWidget):
         when = "창을 닫으면 바뀝니다."
         self._language.setAccessibleDescription(when)
         form.addRow(QLabel(when))
+
+        self._names = {"ko": QLineEdit(), "ja": QLineEdit()}
+        self._about_names = QLabel()
+        self._about_names.setWordWrap(True)
+        call = QGroupBox("부르는 이름")
+        form = QFormLayout(call)
+        form.addRow("한국어로 부를 때", self._names["ko"])
+        form.addRow("일본어로 부를 때", self._names["ja"])
+        form.addRow(self._about_names)
+        self._show_names()
 
         self._voices = QComboBox()
         self._listen = QPushButton("들어보기")
@@ -94,6 +109,7 @@ class SettingsWindow(QWidget):
         layout = QVBoxLayout(content)
         layout.addWidget(QLabel("이 창이 열려 있는 동안 펫은 듣지 않습니다."))
         layout.addWidget(talk)
+        layout.addWidget(call)
         layout.addWidget(choose)
         layout.addWidget(create)
         # With large text the window can be taller than the screen.
@@ -112,6 +128,9 @@ class SettingsWindow(QWidget):
         self.resize(self.minimumWidth(), min(room, layout.totalHeightForWidth(self.minimumWidth())))
 
         self._language.activated.connect(lambda: settings.choose_language(self._language.currentData()))
+        for field in self._names.values():
+            field.textEdited.connect(self._check_names)
+            field.editingFinished.connect(self._on_name_entered)
         self._listen.clicked.connect(lambda: self._play(settings.voices()[self._voices.currentText()].wav))
         self._apply.clicked.connect(self._apply_choice)
         self._make.clicked.connect(self._start_making)
@@ -123,6 +142,7 @@ class SettingsWindow(QWidget):
 
     def showEvent(self, event) -> None:
         self._language.setCurrentIndex(self._language.findData(settings.language()))
+        self._show_names()
         self._voices.clear()
         self._voices.addItems(list(settings.voices()))
         self._voices.setCurrentText(settings.chosen_voice().name)
@@ -130,6 +150,8 @@ class SettingsWindow(QWidget):
         super().showEvent(event)
 
     def closeEvent(self, event) -> None:
+        QGuiApplication.inputMethod().commit()  # The last letter may still be in the making.
+        self._save_names()
         sounddevice.stop()
         if self._designer.running:
             self._designer.stop()
@@ -146,6 +168,31 @@ class SettingsWindow(QWidget):
         self._make.setEnabled(not busy and bool(self._description.toPlainText().strip()))
         self._listen_draft.setEnabled(drafted)
         self._save.setEnabled(drafted and bool(self._name.text().strip()))
+
+    def _show_names(self) -> None:
+        for key, name in settings.names().items():
+            self._names[key].setText(name)
+        self._check_names()
+
+    def _check_names(self) -> str:
+        """Show what is wrong with the names, and return it."""
+        problems = [settings.name_problem(key, field.text().strip()) for key, field in self._names.items()]
+        for field, problem in zip(self._names.values(), problems, strict=True):
+            field.setAccessibleDescription(problem or ABOUT_NAMES)
+        problem = "\n".join(filter(None, problems))
+        self._about_names.setText(problem or ABOUT_NAMES)
+        return problem
+
+    def _save_names(self) -> None:
+        for key, field in self._names.items():
+            name = field.text().strip()
+            if name != settings.names()[key] and not settings.name_problem(key, name):
+                settings.choose_name(key, name)
+
+    def _on_name_entered(self) -> None:
+        self._save_names()
+        if problem := self._check_names():
+            announce(self, problem)
 
     def _tell(self, text: str) -> None:
         self._status.setText(text)
