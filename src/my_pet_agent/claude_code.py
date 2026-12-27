@@ -101,7 +101,7 @@ def _command(prompt: str, use: str, tools: str = "") -> list[str]:
             "--model",
             MODEL,
             "--effort",
-            "low",
+            "medium",  # At "low" it often says aloud what it only thinks.
             "--system-prompt-file",
             str(file),
         ),
