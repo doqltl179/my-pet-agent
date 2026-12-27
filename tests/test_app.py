@@ -1340,6 +1340,9 @@ def test_after_a_reminder_the_time_to_forget_starts_again_with_the_next_talk(pet
     finish(pet._listen_again)
     finish(pet._talk_on)
     pet._on_moment(CAME_BACK)
+    assert pet.state == "idle"  # The reminder can still be read.
+    pet.bubble.hide()
+    pet._on_moment(CAME_BACK)
     pet.brain.answered.emit("왔어?")
     pet.voice.event.emit("finished", None)
     finish(pet._listen_again)

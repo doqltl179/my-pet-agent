@@ -45,6 +45,11 @@ CALM_MS = 100  # Breathing and blinking only: the pet is on screen all day.
 LIVELY_MS = 33
 
 
+def breakable(text: str) -> str:
+    """A long link or Korean without spaces has no place to break, so it gets some that nobody sees."""
+    return re.sub("[!-~]{20}|[가-힣]{12}", "\\g<0>\u200b", text)
+
+
 def announce(widget: QWidget, text: str) -> None:
     """Have a screen reader say text that appears without getting the focus."""
     QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
@@ -421,8 +426,7 @@ class Bubble(DesktopWindow):
         `aloud` means a screen reader need not say it, for example because the pet does.
         """
         self._text = text
-        # A long link or Korean without spaces has no place to break, so it gets some that nobody sees.
-        self._words = re.sub("[!-~]{20}|[가-힣]{12}", "\\g<0>\u200b", text)
+        self._words = breakable(text)
         # Each of these fonts lacks letters of the other language.
         fonts = ["Malgun Gothic", "Yu Gothic UI"]
         self._font.setFamilies(fonts[::-1] if is_japanese(text) else fonts)

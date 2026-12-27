@@ -84,13 +84,32 @@ def test_a_screen_reader_can_tell_which_reminder_it_is(store, window):
     assert window._table.currentColumn() == 1
 
 
-def test_a_long_reminder_can_be_read_whole(store, window):
-    add(store, "약 먹기", "병원 예약 전화하기 " * 7)
+@pytest.mark.parametrize("long", ["병원 예약 전화하기 " * 7, "병원예약전화하기" * 7])
+def test_a_long_reminder_can_be_read_whole(store, window, long):
+    add(store, "약 먹기", long)
     table = window._table
+    assert table.item(1, 1).data(Qt.ItemDataRole.AccessibleTextRole) == long
     assert table.rowHeight(1) > 1.8 * table.rowHeight(0)
     window.resize(3 * window.width(), window.height())
     QApplication.processEvents()
     assert table.rowHeight(1) < 1.8 * table.rowHeight(0)
+
+
+def test_the_window_fits_on_the_screen_with_large_text(store, window):
+    usual = QApplication.font()
+    large = QApplication.font()
+    large.setPointSizeF(3 * usual.pointSizeF())
+    QApplication.setFont(large)
+    try:
+        window = RemindersWindow(store)
+        window.show()
+        QApplication.processEvents()
+        room = window.screen().availableGeometry()
+        assert window.height() < room.height()
+        assert window.width() <= room.width()
+        assert not window._remove_button.visibleRegion().isEmpty()
+    finally:
+        QApplication.setFont(usual)
 
 
 def test_what_claude_wrote_is_never_shown_as_html(store, window):

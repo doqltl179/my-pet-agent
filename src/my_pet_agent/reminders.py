@@ -52,7 +52,8 @@ def split(answer: str, now: datetime) -> tuple[str, Plan | None]:
     answer = UNREMIND.sub(" ", REMIND.sub(" ", answer)).strip()
     if not added and not removed:
         return answer, None
-    plan = Plan(remove={int(number) for ids in removed for number in re.findall(r"\d{1,9}", ids)})
+    numbers = [re.findall(r"\d{1,9}", ids) for ids in removed]
+    plan = Plan(remove={int(number) for found in numbers for number in found})
     try:
         plan.add = [_read(json.loads(raw), now) for raw in added]
     except (ValueError, TypeError, AttributeError, OverflowError):
@@ -60,7 +61,7 @@ def split(answer: str, now: datetime) -> tuple[str, Plan | None]:
         return answer, plan
     if not all(reminder.at for reminder in plan.add):
         plan.problem = "past"
-    elif not plan.add and not plan.remove:
+    elif not all(numbers):  # Otherwise a changed reminder would stay beside the new one.
         plan.problem = "unknown"
     return answer, plan
 
@@ -259,7 +260,8 @@ class Reminders(QObject):
         return []
 
     def _put_aside(self) -> None:
-        _file().replace(_file().with_name(f"reminders-broken {datetime.now():%Y-%m-%d %H-%M-%S}.json"))
+        with contextlib.suppress(FileNotFoundError):  # The user may have moved it.
+            _file().replace(_file().with_name(f"reminders-broken {datetime.now():%Y-%m-%d %H-%M-%S}.json"))
         self._in_the_way = False
 
     def _save(self, reminders: list[Reminder]) -> None:

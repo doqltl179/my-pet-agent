@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from my_pet_agent.pet_window import announce
+from my_pet_agent.pet_window import announce, breakable
 from my_pet_agent.reminders import Plan, Reminders, describe_repeat, describe_time
 
 COLUMNS = ("언제", "무엇", "반복")
@@ -58,8 +58,11 @@ class RemindersWindow(QWidget):
         layout = QVBoxLayout(self)
         for widget in (self._table, self._status, self._remove_button, how):
             layout.addWidget(widget)
-        line = self.fontMetrics().height()  # Large letters need a large window.
-        self.resize(35 * line, 28 * line)
+        line = (
+            self.fontMetrics().height()
+        )  # Large letters need a large window, but it has to fit on the screen.
+        room = self.screen().availableGeometry()
+        self.resize(min(room.width(), 35 * line), min(room.height() - 60, 28 * line))
         reminders.changed.connect(self._show_all)
         self._show_all()
 
@@ -81,7 +84,8 @@ class RemindersWindow(QWidget):
         for row, reminder in enumerate(reminders):
             texts = describe_time(reminder.at), reminder.about, describe_repeat(reminder.repeat) or "한 번"
             for column, text in enumerate(texts):
-                item = QTableWidgetItem(text)
+                item = QTableWidgetItem(breakable(text))
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, text)
                 item.setData(Qt.ItemDataRole.UserRole, reminder.id)
                 self._table.setItem(row, column, item)
             # A screen reader says only the cell with the focus, and the time does not tell which one it is.

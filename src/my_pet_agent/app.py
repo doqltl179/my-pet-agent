@@ -464,7 +464,8 @@ class Pet(QObject):
 
     def _on_moment(self, moment: Moment) -> None:
         """Speak first, unless the pet is busy or told to rest, or has just had a conversation."""
-        busy = self.state != "idle" or self._hearing or self._forget.isActive()
+        told = self._reminded and self.bubble.isVisible()  # The user may not have seen the reminder yet.
+        busy = self.state != "idle" or self._hearing or self._forget.isActive() or told
         if busy or not self._greeted or not self._may_listen():
             return
         self._moment = moment

@@ -283,8 +283,18 @@ def test_a_file_that_is_in_use_stays_where_it_is(file, monkeypatch):
     Reminders().apply(Plan(add=[planned("+1h")]))
     with monkeypatch.context() as broken:
         broken.setattr(type(file), "read_text", lambda *_, **__: (_ for _ in ()).throw(PermissionError()))
-        assert Reminders().lost
+        store = Reminders()
+        assert store.lost
     assert len(Reminders().all()) == 1
+    file.unlink()  # The user may clear it away before the next reminder is set.
+    store.apply(Plan(add=[planned("+2h", about="둘")]))
+    assert abouts(Reminders()) == ["둘"]
+
+
+@pytest.mark.parametrize("ids", ["약", ""])
+def test_a_change_needs_the_number_of_the_old_one(ids):
+    _, plan = split(f"바꿨어! <unremind>1</unremind><unremind>{ids}</unremind>{written('+30m')}", NOW)
+    assert plan.problem == "unknown"
 
 
 def test_a_time_zone_in_the_file_does_no_harm(file):
