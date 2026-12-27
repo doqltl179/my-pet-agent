@@ -90,6 +90,19 @@ def test_a_small_monitor_over_the_head_tells_that_the_pet_looks_at_the_screen(pe
     assert screen_blue() == 0
 
 
+def test_a_notebook_beside_the_pet_tells_that_it_records(pet):
+    def yellow():
+        image = draw(pet)
+        colors = [image.pixelColor(x, y).name() for x in range(150, 175) for y in range(160, 190)]
+        return colors.count("#ffe08a")
+
+    assert yellow() == 0
+    pet.set_recording(True)
+    assert yellow() > 50
+    pet.set_recording(False)
+    assert yellow() == 0
+
+
 def test_a_magnifying_glass_tells_that_the_pet_searches_the_web(pet, clock):
     def handle():
         image = draw(pet)
@@ -169,6 +182,7 @@ def test_less_motion_keeps_the_body_still(pet, clock, monkeypatch):
 def test_the_pet_stays_inside_its_window(pet, clock):
     right, bottom = pet.width() - 1, pet.height() - 1
     pet.set_watching(True)
+    pet.set_recording(True)
     for mood in MOOD_NAMES:
         pet.set_mood(mood)
         pet.hop()

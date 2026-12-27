@@ -114,3 +114,24 @@ def test_a_name_that_cannot_be_heard_is_explained_and_not_kept(window, monkeypat
     assert window._names["ko"].text() == "모모"
     assert window._about_names.text() == settings_window.ABOUT_NAMES
     window.close()
+
+
+def test_the_choices_about_records_are_kept_when_the_window_closes(window, tmp_path):
+    window.show()
+    window.close()
+    assert not (tmp_path / "settings.json").exists()  # Nothing was changed.
+
+    window.show()
+    window._switches["record_titles"].click()
+    window._hours["game"].setValue(5)
+    window._hours["youtube"].lineEdit().setText("4시간")  # Typed, but not entered.
+    window.close()
+    assert not settings.is_on("record_titles")
+    assert settings.is_on("speak_first")
+    assert (settings.hours("game"), settings.hours("youtube")) == (5, 4)
+
+    again = SettingsWindow()
+    again.show()
+    assert not again._switches["record_titles"].isChecked()
+    assert again._hours["game"].value() == 5
+    again.close()

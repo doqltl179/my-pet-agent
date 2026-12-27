@@ -1,11 +1,14 @@
 """The conversation flow, with the microphone, Claude and the voice replaced by stand-ins."""
 
+from types import SimpleNamespace
+
 import pytest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import app, pet_window, settings
 from my_pet_agent.call import is_call
+from my_pet_agent.watcher import FREE, Moment
 
 
 class FakeEars(QObject):
@@ -38,6 +41,7 @@ class FakeEars(QObject):
 class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
     noted, searching, wants_to_look = Signal(str, str), Signal(str), Signal()
+    kept_quiet = Signal()
 
     def __init__(self, names):
         super().__init__()
@@ -48,6 +52,7 @@ class FakeBrain(QObject):
         self.pictures = []
         self.new_topics = []
         self.may_look = []
+        self.first = []
         self.shown = []
         self.forgotten = 0
 
@@ -66,6 +71,7 @@ class FakeBrain(QObject):
         self.pictures.append(question.picture)
         self.new_topics.append(question.new_topic)
         self.may_look.append(question.may_look)
+        self.first.append(question.first)
 
     def show(self, picture):
         self.shown.append(picture)
@@ -1083,3 +1089,167 @@ def test_a_stored_name_is_used_from_the_start(new_pet):
     pet = app.Pet()
     assert pet.window.windowTitle() == pet.brain.names["ko"] == "초코"
     assert is_call("초코, 뭐 해?")
+
+
+LONG_GAME = Moment("game", "사용자가 3시간 동안 쉬지 않고 하는 중인 것: 게임(Game)")
+CAME_BACK = Moment(FREE, "사용자가 자리를 비웠다가 방금 돌아옴. 사용 시간 요약:\n오늘: Code 2시간")
+
+
+@pytest.fixture
+def words(pet, monkeypatch):
+    """The moments for which the pet took the chance, and those for which it really spoke."""
+    words = SimpleNamespace(taken=[], spoken=[])
+    monkeypatch.setattr(pet.watcher, "take", words.taken.append)
+    monkeypatch.setattr(pet.watcher, "spoke", words.spoken.append)
+    return words
+
+
+def test_the_pet_speaks_first_and_hears_the_reply_without_its_name(pet, words):
+    before = pet.bubble.text
+    pet.watcher.moment.emit(CAME_BACK)
+    assert pet.brain.asked == [CAME_BACK.facts]
+    assert (pet.brain.first, pet.brain.may_look, pet.brain.pictures) == ([True], [False], [None])
+    assert pet.bubble.text == before  # Claude may find nothing to say.
+    assert (words.taken, words.spoken) == ([CAME_BACK], [])
+    pet.brain.answered.emit("왔구나! 어제 하던 그림 이어서 그릴래?")
+    assert words.spoken == [CAME_BACK]
+    assert pet.voice.said == ["왔구나! 어제 하던 그림 이어서 그릴래?"]
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == "왔구나! 어제 하던 그림 이어서 그릴래?"
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    pet.ears.heard.emit("좋아, 그러자", "ko")
+    assert pet.brain.asked[-1] == "좋아, 그러자"
+    assert pet.brain.first[-1] is False
+    pet.brain.answered.emit("신난다!")
+    assert words.spoken == [CAME_BACK]
+
+
+def test_nobody_notices_when_claude_has_nothing_to_say(pet, words):
+    before, conversations = pet.bubble.text, pet.brain.started
+    pet.watcher.moment.emit(CAME_BACK)
+    pet.brain.kept_quiet.emit()
+    assert (pet.state, pet.bubble.text, pet.voice.said, words.spoken) == ("idle", before, [], [])
+    assert pet.brain.started == conversations + 1  # What the user did is not kept in the conversation.
+
+
+@pytest.mark.parametrize("signal", ["failed", "locked_out"])
+def test_a_suggestion_that_fails_is_not_explained(pet, words, signal):
+    before = pet.bubble.text
+    pet.watcher.moment.emit(CAME_BACK)
+    getattr(pet.brain, signal).emit("연결이 끊겼어.")
+    assert (pet.state, pet.bubble.text, words.spoken) == ("idle", before, [])
+
+
+@pytest.mark.parametrize("language", ["ko", "ja"])
+@pytest.mark.parametrize("signal", ["kept_quiet", "failed", "locked_out"])
+def test_a_long_game_is_told_even_without_claude(pet, words, signal, language):
+    pet.ears.language = language
+    pet.watcher.moment.emit(LONG_GAME)
+    getattr(pet.brain, signal).emit(*([] if signal == "kept_quiet" else ["연결이 끊겼어."]))
+    assert pet.voice.said == [app.TOO_LONG["game"][language]]
+    assert words.spoken == [LONG_GAME]
+
+
+def test_without_a_voice_the_first_words_are_in_the_bubble(pet, words):
+    pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
+    pet.watcher.moment.emit(LONG_GAME)
+    pet.brain.answered.emit("세 시간이나 했어. 잠깐 쉬자!")
+    assert pet.bubble.text == "세 시간이나 했어. 잠깐 쉬자!"
+
+
+def test_the_pet_never_speaks_first_into_something_else(pet, words):
+    pet.ears.heard.emit("모모야 뭐 해?", "ko")
+    pet.watcher.moment.emit(LONG_GAME)  # Thinking.
+    pet.brain.answered.emit("너 기다렸지!")
+    pet.watcher.moment.emit(LONG_GAME)  # Talking.
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    pet.watcher.moment.emit(LONG_GAME)  # Waiting for more words.
+    finish(pet._talk_on)
+    pet.watcher.moment.emit(LONG_GAME)  # The conversation may go on.
+    assert pet.brain.asked == ["모모야 뭐 해?"]
+    finish(pet._forget)
+    pet._open_settings()
+    pet.watcher.moment.emit(LONG_GAME)
+    pet.settings.close()
+    pet._listening.trigger()
+    pet.watcher.moment.emit(LONG_GAME)  # Told to rest.
+    assert (pet.brain.asked, words.taken) == (["모모야 뭐 해?"], [])
+    pet._listening.trigger()
+    pet.watcher.moment.emit(LONG_GAME)
+    assert words.taken == [LONG_GAME]
+
+
+def test_the_pet_does_not_speak_first_before_it_is_ready(new_pet):
+    new_pet.watcher.moment.emit(LONG_GAME)
+    assert new_pet.brain.asked == []
+
+
+def test_recording_is_off_until_the_user_turns_it_on_and_always_visible(pet):
+    assert not pet.watcher._clock.isActive()
+    assert not pet._recording.isChecked()
+    assert "기록" not in pet.tray.toolTip() + pet.window.accessibleDescription()
+
+    pet._recording.trigger()
+    assert pet.watcher._clock.isActive()
+    assert pet.bubble.text == app.RECORDING
+    assert pet.tray.toolTip() == "모모: 활동 기록 중"
+    assert "활동 기록 중" in pet.window.accessibleDescription()
+    pet._watch(True)
+    assert pet.tray.toolTip() == "모모: 화면 보기 켜짐, 활동 기록 중"
+    pet._watch(False)
+
+    pet._recording.trigger()
+    assert not pet.watcher._clock.isActive()
+    assert pet.bubble.text == app.NOT_RECORDING
+    assert pet.tray.toolTip() == "모모"
+
+
+def test_recording_goes_on_after_a_restart(pet):
+    pet._recording.trigger()
+    again = app.Pet()
+    again.start()
+    assert again.watcher._clock.isActive()
+    assert "활동 기록 중" in again.tray.toolTip()
+    again.close()
+
+
+@pytest.mark.parametrize("sure", [True, False])
+def test_records_are_deleted_only_when_the_user_is_sure(pet, monkeypatch, sure):
+    buttons, asked, forgotten = app.QMessageBox.StandardButton, [], []
+
+    def question(*about):
+        asked.append(about[-1])
+        return buttons.Yes if sure else buttons.No
+
+    monkeypatch.setattr(app.QMessageBox, "question", question)
+    monkeypatch.setattr(pet.watcher, "forget", lambda: forgotten.append(True))
+    pet._delete_activity()
+    assert asked == [buttons.No]  # Enter alone deletes nothing.
+    assert forgotten == [True] * sure
+    assert ("모두 지웠어" in pet.bubble.text) == sure
+
+
+def test_a_record_that_stays_is_told(pet, monkeypatch):
+    def fail():
+        raise PermissionError(13, "다른 프로그램이 쓰는 중")
+
+    monkeypatch.setattr(app.QMessageBox, "question", lambda *_: app.QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(pet.watcher, "forget", fail)
+    pet._delete_activity()
+    assert "다른 프로그램이 쓰는 중" in pet.bubble.text
+
+
+def test_the_summary_holds_what_was_seen_until_now(pet, monkeypatch):
+    done = []
+    monkeypatch.setattr(pet.watcher, "save", lambda: done.append("save"))
+    monkeypatch.setattr(app.activity, "show", lambda today: done.append("show"))
+    pet._show_activity()
+    assert done == ["save", "show"]
+
+
+def test_records_that_cannot_be_written_are_told(pet):
+    pet.bubble.hide()
+    pet.watcher.failed.emit("디스크 공간 부족")
+    assert "디스크 공간 부족" in pet.bubble.text
