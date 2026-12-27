@@ -1,0 +1,121 @@
+"""The poses, and the pet drawn in them."""
+
+import itertools
+import math
+
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+
+from my_pet_agent import pet_window
+from my_pet_agent.motion import Motion, still
+from my_pet_agent.pet_window import MOOD_NAMES, PetWindow
+
+FRAME = 0.033
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(pet_window.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pet_window, "wants_less_motion", lambda: False)
+    return now
+
+
+@pytest.fixture
+def pet(clock):
+    QApplication.instance() or QApplication([])
+    pet = PetWindow("모모")
+    pet._clock.stop()
+    pet._blink_at = math.inf
+    return pet
+
+
+def draw(pet):
+    image = QImage(pet.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    pet.render(image, QPoint())
+    return image
+
+
+def poses(motion, mood, start, seconds, level=0.0):
+    return [motion.step(mood, start + frame * FRAME, level, 2) for frame in range(round(seconds / FRAME))]
+
+
+def test_a_hop_goes_up_and_comes_down_again():
+    motion = Motion()
+    poses(motion, "idle", 0, 1)
+    motion.hop(1)
+    heights = [pose.lift for pose in poses(motion, "idle", 1, 1)]
+    assert max(heights) > 12
+    assert heights[0] == pytest.approx(0, abs=0.01) and heights[-1] == pytest.approx(0, abs=0.01)
+
+
+@pytest.mark.parametrize(("before", "after"), list(itertools.permutations(MOOD_NAMES, 2)))
+def test_one_pose_flows_into_the_next(before, after):
+    motion = Motion()
+    path = poses(motion, before, 0, 3) + poses(motion, after, 3, 3)
+    for one, other in itertools.pairwise(path[1:]):
+        assert abs(one.tilt - other.tilt) < 5
+        assert abs(one.left_ear - other.left_ear) < 14
+        assert abs(one.stretch - other.stretch) < 0.02
+
+
+def test_the_pet_bounces_to_its_voice():
+    motion = Motion()
+    assert max(pose.lift for pose in poses(motion, "talking", 0, 1, level=0)) == 0
+    assert max(pose.lift for pose in poses(motion, "talking", 1, 1, level=1)) > 6
+
+
+def test_less_motion_keeps_the_body_still(pet, clock, monkeypatch):
+    assert all((still(mood).tilt, still(mood).lift, still(mood).stretch) == (0, 0, 0) for mood in MOOD_NAMES)
+    monkeypatch.setattr(pet_window, "wants_less_motion", lambda: True)
+    pet.hop()
+    seen = []
+    for mood in ("idle", "dozing", "resting", "listening", "thinking"):
+        pet.set_mood(mood)
+        first = draw(pet)
+        clock[0] += 0.7
+        assert draw(pet) == first
+        assert first not in seen
+        seen.append(first)
+
+
+def test_the_pet_stays_inside_its_window(pet, clock):
+    right, bottom = pet.width() - 1, pet.height() - 1
+    for mood in MOOD_NAMES:
+        pet.set_mood(mood)
+        pet.hop()
+        for _ in range(12):
+            pet.set_mouth(1)
+            clock[0] += 0.12
+            image = draw(pet)
+            edge = [(x, y) for x in range(right + 1) for y in (0, bottom)]
+            edge += [(x, y) for y in range(bottom + 1) for x in (0, right)]
+            assert not any(image.pixelColor(x, y).alpha() for x, y in edge), mood
+
+
+def test_a_long_silence_makes_the_pet_doze(pet, clock):
+    pet.set_mood("idle")
+    clock[0] += pet_window.DOZE_SECONDS - 1
+    pet._tick()
+    pet.set_mood("idle")  # Nothing new, so it does not start over.
+    assert pet.accessibleDescription() == MOOD_NAMES["idle"]
+    clock[0] += 2
+    pet._tick()
+    assert pet.accessibleDescription() == MOOD_NAMES["dozing"]
+    pet.set_mood("listening")
+    assert pet.accessibleDescription() == MOOD_NAMES["listening"]
+
+
+def test_the_pet_is_redrawn_often_only_while_it_moves(pet, clock):
+    pet.set_mood("idle")
+    pet._tick()
+    assert pet._clock.interval() == pet_window.LIVELY_MS
+    clock[0] += 1.1
+    pet._tick()
+    assert pet._clock.interval() == pet_window.CALM_MS
+    pet.hop()
+    pet._tick()
+    assert pet._clock.interval() == pet_window.LIVELY_MS

@@ -370,3 +370,22 @@ def test_another_language_in_the_settings_restarts_the_ears(pet):
     settings.choose_language("ja")
     pet._on_settings_closed()
     assert pet.ears.started == ["auto", "ja"]
+
+
+def test_the_pet_hops_when_it_is_called_but_not_at_every_sentence(pet, monkeypatch):
+    hops = []
+    monkeypatch.setattr(pet.window, "hop", lambda: hops.append(pet.state))
+    pet.ears.heard.emit("오늘 뭐 먹지?", "ko")
+    assert hops == []
+    pet.ears.heard.emit("모모야", "ko")
+    assert hops == ["idle"]
+    pet.ears.heard.emit("오늘 며칠이야?", "ko")
+    assert hops == ["idle"]
+
+
+def test_a_dozing_pet_still_hears_its_name(pet):
+    pet.window.set_mood("dozing")
+    assert not pet.ears.covered
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    assert pet.brain.asked == ["모모야, 뭐 해?"]
+    assert pet.window._mood == "thinking"
