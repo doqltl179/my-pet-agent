@@ -1,8 +1,10 @@
 """Connects the parts: hear a call, ask Claude, and answer with the voice and the bubble."""
 
+import ctypes
 import signal
 import sys
 import time
+from ctypes import wintypes
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer
@@ -63,6 +65,12 @@ TELL_PROGRESS_SECONDS = 15
 LOADING_PAUSE_SECONDS = 20  # Later downloads leave the bubble when nothing arrives for this long.
 NEW_TOPIC_MS = 30_000  # A call this long after an answer usually brings up something new.
 FORGET_MS = 10 * 60_000  # A later call starts a new conversation.
+ONLY_PET = "my-pet-agent-is-on"  # The same for every copy of the program, wherever it is.
+CLOSING_MS = 3_000  # A pet that was just told to quit is gone by then.
+ALREADY_ON = (
+    "펫이 이미 켜져 있어서 새로 켜지 않았습니다. "
+    "다시 켜려면 펫이나 알림 영역의 아이콘을 오른쪽 클릭해 '종료'를 고른 뒤 실행하세요."
+)
 
 
 def reading_seconds(text: str) -> float:
@@ -710,7 +718,23 @@ def sure(question: str, about: str, yes: str) -> bool:
     return box.clickedButton() == go
 
 
+def is_only_pet() -> bool:
+    """Whether no other pet of this user is on. Then none can start until this process ends.
+
+    Windows gives the mutex back even when the process is killed. A file could stay behind.
+    """
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = wintypes.HANDLE, wintypes.DWORD
+    mutex = kernel32.CreateMutexW(None, False, ONLY_PET)  # Never closed, so it lasts as long as the pet.
+    free, left_behind = 0, 0x80  # Anything else: another pet has it, maybe one run as administrator.
+    return kernel32.WaitForSingleObject(mutex, CLOSING_MS) in (free, left_behind)
+
+
 def run() -> int:
+    if not is_only_pet():
+        print(ALREADY_ON, file=sys.stderr)
+        return 1
     app = QApplication(sys.argv)
     app.setApplicationName("my-pet-agent")
     app.setQuitOnLastWindowClosed(False)
