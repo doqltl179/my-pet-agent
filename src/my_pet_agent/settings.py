@@ -78,6 +78,11 @@ def is_on(switch: str) -> bool:
     return chosen if isinstance(chosen, bool) else SWITCHES[switch]
 
 
+def agreed_to_record() -> bool:
+    """Whether the user has read what is recorded and turned it on, even if it is off again."""
+    return "record" in _choices()
+
+
 def turn(switch: str, on: bool) -> None:
     _choose(switch, on)
 

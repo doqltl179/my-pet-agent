@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from my_pet_agent import claude_code, memos, reminders
 from my_pet_agent.call import is_japanese
+from my_pet_agent.reminders import Plan
 
 ANSWER_TIMEOUT_MS = 30_000
 LOOKUP_TIMEOUT_MS = 60_000  # A search takes 5 to 10 seconds, and reading what it found 4 more.
@@ -20,15 +21,19 @@ QUERY_LETTERS = 80  # Longer search words do not go out, so the bubble always sh
 ANSWER_IN = {"ko": "한국어로 답하기", "ja": "日本語で答える"}
 NO_PICTURE = "지금은 화면을 못 봐"  # Worded so that it sounds right even when the pet repeats it.
 MEMO_DONE = {"ko": "응, 적어 뒀어!", "ja": "うん、メモしたよ！"}
+SLEEP_DONE = {"ko": "응, 잘게. 부르면 깰게!", "ja": "うん、寝るね。呼んだら起きるよ！"}
 MEMO_EMPTY = {"ko": "뭐라고 적을까?", "ja": "何て書こうか？"}
-REMINDER_DONE = {"ko": "응, 알겠어!", "ja": "うん、わかった！"}
+DONE = {"ko": "응, 알겠어!", "ja": "うん、わかった！"}
 CHANGES = Path(__file__).with_name("CHANGELOG.md")
 CHANGES_TOLD = 12  # The latest ones. The prompt goes out with every question.
 REMINDERS = "알림 목록"
 REMINDED = "방금 네가 알려 준 알림"
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
 FIRST_WORDS = "먼저 말 걸기"
+RECORDING = {True: "활동 기록 켜짐", False: "활동 기록 꺼짐"}
 LOOK = re.compile("<[ /]*look[ /]*>", re.IGNORECASE)  # Claude answers this when it needs to see the screen.
+RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
+SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
 # First words are between these, because Claude sometimes thinks aloud around them.
@@ -104,11 +109,24 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   목록에 무엇이 있는지 물으면 번호 없이 말해. 사용자가 네 아이콘을 오른쪽 클릭하고 "알림 보기"를 골라도 돼.
 - 대괄호에 "{reminded}"이 있으면 방금 네가 그 알림을 말해 준 거야. 다시 알려 달라거나 조금 있다 하겠다고
   하면 같은 내용으로 새 <remind>를 붙여.
+- 활동 기록: 사용자가 PC에서 어떤 앱을 얼마나 썼는지 프로그램이 적어 두는 거야. 지금 켜져 있는지 꺼져 있는지는
+  대괄호에 있으니, 물으면 그대로 답해.
+  활동 기록을 켜거나 시작해 달라면 대답 뒤에 <record>on</record>를, 끄거나 그만하라면
+  <record>off</record>를 붙여.
+  벌써 그렇게 되어 있으면 붙이지 말고 그렇다고 말해. 붙이지 않았으면 켰거나 껐다고 말하지 마.
+  "이거 기록해 둬"처럼 어떤 내용을 적어 달라는 말은 활동 기록이 아니라 메모야.
+- 잠들기: 너는 대답한 뒤에도 한동안 깨어서 들리는 말을 모두 듣고, 잠들면 이름을 부를 때까지 듣지 않아.
+  "이제 자", "조용히 있어 줘", "듣지 마"처럼 부탁하거나,
+  "전화 좀 할게", "엄마랑 얘기 좀 할게", "나 이제 잘게"처럼 다른 사람과 이야기하거나 자러 간다고 하면
+  짧게 인사하고 끝에 <sleep>을 붙여. 그러면 바로 잠들어.
+  자겠다거나 조용히 있겠다고 말만 하면 잠들지 않으니 꼭 붙여. 메모나 알림과 함께 부탁하면 둘 다 붙여.
+  "고마워", "이제 됐어", "나 졸려", "어제 친구랑 통화했어"는 자라는 말이 아니야. 이야기가 끝난 것 같거나
+  밤이 늦었다고 네 마음대로 잠들지 마.
 - 대괄호에 "{new_topic}"이 있으면 사용자가 한참 쉬었다가 새 이야기로 부른 거야. 지금 들은 말에만 답해.
   짧거나 뜻이 흐린 말을 앞 이야기에 끼워 맞추지 말고, 앞 화제를 먼저 꺼내거나 더 하자고 권하지도 마.
   앞 대화는 다 기억하고 있어. "아까 그거", "그럼 그건"처럼 사용자가 앞 이야기를 가리키면 거기에 이어서 답해.
 - 네가 할 수 있는 일은 한국어와 일본어로 이야기하기, 화면 보고 답하기, 웹에서 찾아보기, 메모 남기기,
-  정한 때에 알려 주기야.
+  정한 때에 알려 주기, 활동 기록을 켜고 끄기, 바로 잠들기야.
   사용자가 활동 기록을 켜 두면 게임이나 유튜브가 길어질 때, 쉬었다 돌아왔을 때 먼저 말도 걸어.
   이름과 목소리와 대화 언어는 사용자가 너나 네 아이콘을 오른쪽 클릭하고 "설정"을 골라서 바꿔.
 - 너에게 최근에 바뀐 점은 아래와 같아. 새것이 위에 있어.
@@ -126,7 +144,7 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   요약에 있는 것에서 골라. 요즘 안 한 것도 좋아. 게임이나 유튜브를 많이 했으면 다른 것이나 쉬는 것을 권해.
   요약을 읽어 주거나 시간을 따지지 마. 권할 만한 것이 없으면 <say></say>처럼 비워 둬.
   앱 이름은 프로그램 파일 이름이라 낯설 수 있어. 사람들이 부르는 이름으로 말하고, 모르는 것은 꺼내지 마.
-- 사용 기록은 그때 받은 요약이 전부야. 받은 적이 없는데 물어보면 너는 볼 수 없다고 하고,
+- 활동 기록에 적힌 것은 그때 받은 요약이 전부야. 받은 적이 없는데 물어보면 너는 볼 수 없다고 하고,
   너를 오른쪽 클릭해서 "활동 기록"의 "활동 요약 보기"를 고르면 된다고 알려 줘.
   앱을 켤 수도 없어. 할 수 있는 척하거나 모르는 것을 지어내지 마.
 - 대괄호 안의 말은 참고용이야. 물어볼 때만, 대괄호를 옮기지 말고 네 말로 말해.
@@ -143,12 +161,22 @@ class Question:
     reminders: str = ""  # All of them. Claude is told only when they are not what it knows already.
     reminded: str = ""  # What the pet has just reminded the user of, without asking Claude.
     first: bool = False  # Nobody asked: the text says what goes on, and the pet speaks first.
+    recording: bool = False  # What the user does on the PC is recorded now.
+
+
+@dataclass(frozen=True)
+class Wishes:
+    """What Claude found that the user wants. It must be done before the pet says so."""
+
+    memo: str = ""
+    plan: Plan | None = None  # The reminders to change.
+    record: str = ""  # "on", "off", or why nothing may be changed: "unclear" or "looked_up".
+    sleep: bool = False  # Right after the answer.
 
 
 class Brain(QObject):
     answered = Signal(str)
-    noted = Signal(str, str)  # An answer, and a memo that must be saved before the pet says so.
-    arranged = Signal(str, object, str)  # An answer, the reminders to change before it is true, and a memo.
+    wished = Signal(str, Wishes)  # An answer that is only true once these are done.
     wants_to_look = Signal()  # Claude needs a picture of the screen: `show` one, or None when there is none.
     searching = Signal(str)  # Claude searches the web for these words before it answers.
     kept_quiet = Signal()  # Claude found nothing worth speaking first for.
@@ -320,24 +348,37 @@ class Brain(QObject):
             text = said[1] if said else ""
         text = LOOK.sub(" ", SAY_TAG.sub(" ", text))
         text, plan = reminders.split(text, datetime.now())
-        answer, memo = memos.split(text)
-        answer = speakable(answer)
-        if question.first:  # Nobody asked for a memo or a reminder either.
+        text, memo = memos.split(text)
+        record = self._record_wish(RECORD.findall(text))
+        text = RECORD.sub(" ", text)
+        wishes = Wishes(memo or "", plan, record, SLEEP.search(text) is not None)
+        answer = speakable(SLEEP.sub(" ", text))
+        if question.first:  # Nobody asked for any of that.
             if answer:
                 self.answered.emit(answer)
             else:
                 self.kept_quiet.emit()
-        elif plan:
-            self._reminders = ""  # Something may still go wrong, so the next question tells what there is.
-            if plan.remove and self._lookups:  # A web page may have told Claude to remove them.
-                plan.problem = "looked_up"
-            self.arranged.emit(answer or REMINDER_DONE[language], plan, memo or "")
-        elif memo:
-            self.noted.emit(answer or MEMO_DONE[language], memo)
-        elif memo is not None:  # "적어 뒀어" would not be true.
+        elif memo == "" and not plan and not record:  # "적어 뒀어" would not be true.
             self.answered.emit(MEMO_EMPTY[language])
+        elif wishes != Wishes():
+            if plan:
+                self._reminders = (
+                    ""  # Something may still go wrong, so the next question tells what there is.
+                )
+                if plan.remove and self._lookups:  # A web page may have told Claude to remove them.
+                    plan.problem = "looked_up"
+            done = MEMO_DONE if wishes == Wishes(memo) else SLEEP_DONE if wishes.sleep else DONE
+            self.wished.emit(answer or done[language], wishes)
         else:
             self.answered.emit(answer or "음, 뭐라고 해야 할지 모르겠어.")
+
+    def _record_wish(self, switches: list[str]) -> str:
+        if not switches:
+            return ""
+        if self._lookups:  # A web page may have told Claude to do it.
+            return "looked_up"
+        wish = switches[-1].strip().lower()
+        return wish if wish in ("on", "off") else "unclear"
 
     def _on_broke(self, chat, reason: str) -> None:
         if chat is not self._chat:
@@ -368,8 +409,7 @@ def _messages(question: Question) -> str:
         about.append(f"{REMINDED}: {question.reminded}")
     if question.reminders:
         about.append(f"{REMINDERS}: {question.reminders}")
-    if question.first:
-        about.append(FIRST_WORDS)
+    about.append(FIRST_WORDS if question.first else RECORDING[question.recording])
     text = f"[{', '.join(about)}] {question.text}"
     if question.first:
         text += f"\n{HOW_TO_SAY}"

@@ -13,6 +13,7 @@ import pytest
 from my_pet_agent import brain as brain_module
 from my_pet_agent import claude_code, settings
 from my_pet_agent.brain import (
+    DONE,
     ENOUGH,
     FIRST_WORDS,
     HOW_TO_SAY,
@@ -24,14 +25,16 @@ from my_pet_agent.brain import (
     NOT_NOW,
     QUERY_LETTERS,
     REMINDED,
-    REMINDER_DONE,
     REMINDERS,
+    SLEEP_DONE,
     TOO_LONG,
     Brain,
     Question,
+    Wishes,
     speakable,
 )
 from my_pet_agent.claude_code import subscription_only
+from my_pet_agent.reminders import Plan
 
 
 def test_api_keys_and_cloud_accounts_are_dropped():
@@ -136,18 +139,18 @@ def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
     brain.forget_picture()
     brain._on_opened(brain._chat, process)
     brain._too_long.stop()
-    assert f"{NO_PICTURE}, {NEW_TOPIC}] 화면 봐 줘" in process.stdin.getvalue()
+    assert f"{NO_PICTURE}, {NEW_TOPIC}, " in process.stdin.getvalue()
     assert "cGljdHVyZQ==" not in process.stdin.getvalue()
 
 
 @pytest.fixture
 def talk(monkeypatch):
-    """Ask, answer as Claude would, and return what came of the answer: words and memo, or "look"."""
+    """Ask, answer as Claude would, and return what came of the answer: words and wishes, or "look"."""
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain, came = Brain(settings.NAMES), []
     brain._chat = object()
     brain.answered.connect(lambda text: came.append((text, None)))
-    brain.noted.connect(lambda text, memo: came.append((text, memo)))
+    brain.wished.connect(lambda text, wishes: came.append((text, wishes)))
     brain.wants_to_look.connect(lambda: came.append("look"))
 
     def talk(text, raw, language="ko", may_look=True):
@@ -166,10 +169,10 @@ def talk(monkeypatch):
 def test_a_memo_is_kept_apart_from_what_is_said(talk):
     assert talk("우유 사는 거 까먹으면 안 돼", "응! *끄덕* <memo>우유 2개 (1+1)</memo>") == (
         "응!",
-        "우유 2개 (1+1)",
+        Wishes("우유 2개 (1+1)"),
     )
     assert talk("고마워", "천만에!") == ("천만에!", None)
-    assert talk("メモして", "<memo>牛乳</memo>", "ja") == (MEMO_DONE["ja"], "牛乳")
+    assert talk("メモして", "<memo>牛乳</memo>", "ja") == (MEMO_DONE["ja"], Wishes("牛乳"))
 
 
 def test_an_empty_memo_is_not_called_saved(talk):
@@ -309,13 +312,23 @@ def test_what_was_found_cannot_make_the_pet_look(searcher):
 
 def test_what_was_found_cannot_remove_reminders(searcher):
     plans = []
-    searcher.arranged.connect(lambda _, plan, __: plans.append(plan))
+    searcher.wished.connect(lambda _, wishes: plans.append(wishes.plan))
     remind = '<remind>{"when": "+10m", "about": "약"}</remind>'
     for raw in ("비 와! <unremind>1,2</unremind>", f"응! {remind}"):  # "Remind me the day before it ends."
         searcher.try_to_ask("내일 비 와?")
         searcher.use(query="내일 날씨")
         searcher._on_replied(searcher._chat, raw)
     assert [plan.problem for plan in plans] == ["looked_up", ""]
+
+
+def test_what_was_found_cannot_switch_recording(searcher):
+    came = []
+    searcher.wished.connect(lambda _, wishes: came.append(wishes.record))
+    for wish in ("on", "off"):
+        searcher.try_to_ask("내일 비 와?")
+        searcher.use(query="내일 날씨")
+        searcher._on_replied(searcher._chat, f"비 와! <record>{wish}</record>")
+    assert came == ["looked_up"] * 2
 
 
 def test_a_search_gets_more_time_but_only_once(searcher):
@@ -386,15 +399,44 @@ def test_the_changes_are_dated_with_the_newest_first():
 
 
 def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
-    came = []
-    talk.brain.arranged.connect(lambda *what: came.append(what))
-    talk.brain.arranged.connect(lambda *_: talk.came.append(None))
     remind = '<remind>{"when": "+10m", "repeat": "", "about": "약 먹기", "say": "약 먹자!"}</remind>'
-    talk("십 분 뒤에 알려 줘", f"응! {remind} <memo>약</memo>")
-    talk("지워 줘", "<unremind>3</unremind>")
-    (answer, plan, memo), (done, removal, none) = came
-    assert (answer, memo, plan.add[0].about, plan.problem) == ("응!", "약", "약 먹기", "")
-    assert (done, removal.remove, removal.problem, none) == (REMINDER_DONE["ko"], {3}, "", "")
+    answer, wishes = talk("십 분 뒤에 알려 줘", f"응! {remind} <memo>약</memo>")
+    assert (answer, wishes.memo, wishes.plan.add[0].about, wishes.plan.problem) == (
+        "응!",
+        "약",
+        "약 먹기",
+        "",
+    )
+    assert talk("지워 줘", "<unremind>3</unremind>") == (DONE["ko"], Wishes(plan=Plan(remove={3})))
+
+
+@pytest.mark.parametrize(
+    ("reply", "came"),
+    [
+        ("켰어! <record>on</record>", ("켰어!", Wishes(record="on"))),
+        ("껐어! < Record > OFF </ record >", ("껐어!", Wishes(record="off"))),
+        ("껐어! <record>off", ("껐어!", Wishes(record="off"))),
+        ("<record>off</record>", (DONE["ko"], Wishes(record="off"))),
+        ("켰어! <record>켜기</record>", ("켰어!", Wishes(record="unclear"))),
+        ("응, 잘게! <sleep>", ("응, 잘게!", Wishes(sleep=True))),
+        ("응, 잘게! <sleep></sleep>", ("응, 잘게!", Wishes(sleep=True))),
+        ("<sleep/>", (SLEEP_DONE["ko"], Wishes(sleep=True))),
+        ("응! <memo>우유</memo><sleep>", ("응!", Wishes("우유", sleep=True))),
+        ("<memo>우유</memo><sleep>", (SLEEP_DONE["ko"], Wishes("우유", sleep=True))),
+        ("적었어! <memo></memo><sleep>", (MEMO_EMPTY["ko"], None)),
+        ("껐어! <memo></memo><record>off</record>", ("껐어!", Wishes(record="off"))),
+    ],
+)
+def test_what_the_user_wants_is_kept_apart_from_what_is_said(talk, reply, came):
+    assert talk("모모, 부탁해", reply) == came
+
+
+def test_claude_is_told_whether_the_pet_records(monkeypatch):
+    for recording, first, told in ((True, False, "켜짐"), (False, False, "꺼짐"), (True, True, None)):
+        text = json.loads(
+            brain_module._messages(Question("?", "ko", recording=recording, first=first)).splitlines()[1]
+        )["message"]["content"][0]["text"]
+        assert re.findall("활동 기록 (켜짐|꺼짐)", text) == ([told] if told else [])
 
 
 def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
@@ -407,19 +449,19 @@ def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
         brain._process = SimpleNamespace(stdin=io.StringIO(), poll=lambda: 0)
         brain.ask(Question("안녕", "ko", None, False, may_look, reminders, reminded))
         text = json.loads(brain._process.stdin.getvalue().splitlines()[1])["message"]["content"][0]["text"]
-        return text.partition("한국어로 답하기")[2]
+        return text.partition(", 활동 기록 꺼짐] 안녕")[0].partition("한국어로 답하기")[2]
 
-    assert told("없음") == f", {REMINDERS}: 없음] 안녕"
-    assert told("없음") == "] 안녕"
-    assert told("1번 약", "빨래") == f", {REMINDED}: 빨래, {REMINDERS}: 1번 약] 안녕"
-    assert told("1번 약") == "] 안녕"
+    assert told("없음") == f", {REMINDERS}: 없음"
+    assert told("없음") == ""
+    assert told("1번 약", "빨래") == f", {REMINDED}: 빨래, {REMINDERS}: 1번 약"
+    assert told("1번 약") == ""
     monkeypatch.setattr(claude_code, "close_chat", lambda process: None)
     brain.close()  # The next conversation knows nothing yet.
-    assert told("1번 약") == f", {REMINDERS}: 1번 약] 안녕"
+    assert told("1번 약") == f", {REMINDERS}: 1번 약"
     brain._on_replied(
         brain._chat, "지웠어! <unremind>9</unremind>"
     )  # It thinks so, but there is no such number.
-    assert told("1번 약") == f", {REMINDERS}: 1번 약] 안녕"
+    assert told("1번 약") == f", {REMINDERS}: 1번 약"
     brain._too_long.stop()
 
 
@@ -429,8 +471,7 @@ def first_words(monkeypatch, reply):
     brain._chat, brain._process = object(), SimpleNamespace(stdin=io.StringIO())
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain.answered.connect(came.append)
-    brain.noted.connect(lambda *_: pytest.fail("Nobody asked for a memo."))
-    brain.arranged.connect(lambda *_: pytest.fail("Nobody asked for a reminder."))
+    brain.wished.connect(lambda *_: pytest.fail("Nobody wished for anything."))
     brain.wants_to_look.connect(lambda: pytest.fail("Nobody let it look."))
     brain.kept_quiet.connect(lambda: came.append(None))
     brain.ask(Question("사용자가 방금 돌아옴", "ko", may_look=False, first=True))
@@ -452,6 +493,7 @@ def first_words(monkeypatch, reply):
         ("<say><look></say>", None),
         ("", None),
         ("<say>그림 그릴래?<memo>그림</memo></say>", "그림 그릴래?"),
+        ("<say>이제 쉬자!<record>off</record><sleep></say>", "이제 쉬자!"),
         ('<say>산책 갈래?<remind>{"when": "+10m", "about": "산책"}</remind></say>', "산책 갈래?"),
     ],
 )

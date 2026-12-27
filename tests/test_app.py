@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import app, pet_window, settings
+from my_pet_agent.brain import Wishes
 from my_pet_agent.call import is_call
 from my_pet_agent.reminders import Plan, Reminder, describe
 from my_pet_agent.watcher import FREE, Moment
@@ -44,8 +45,7 @@ class FakeEars(QObject):
 
 class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
-    noted, searching, wants_to_look = Signal(str, str), Signal(str), Signal()
-    arranged = Signal(str, object, str)
+    wished, searching, wants_to_look = Signal(str, Wishes), Signal(str), Signal()
     kept_quiet = Signal()
 
     def __init__(self, names):
@@ -59,6 +59,7 @@ class FakeBrain(QObject):
         self.may_look = []
         self.reminders = []
         self.first = []
+        self.recording = []
         self.shown = []
         self.forgotten = 0
 
@@ -79,6 +80,7 @@ class FakeBrain(QObject):
         self.may_look.append(question.may_look)
         self.reminders.append((question.reminders, question.reminded))
         self.first.append(question.first)
+        self.recording.append(question.recording)
 
     def show(self, picture):
         self.shown.append(picture)
@@ -716,7 +718,7 @@ def test_japanese_stays_longer_because_its_letters_take_longer_to_read():
 
 def test_a_memo_is_saved_and_shown_but_not_read_aloud(pet, tmp_path):
     pet.ears.heard.emit("모모야, 우유 사는 거 메모해 줘", "ko")
-    pet.brain.noted.emit("응, 적어 뒀어!", "우유 2개\n달걀")
+    pet.brain.wished.emit("응, 적어 뒀어!", Wishes("우유 2개\n달걀"))
     (file,) = (tmp_path / "memos").iterdir()
     assert file.read_text(encoding="utf-8") == "우유 2개\n달걀\n"
     assert pet.voice.said == ["응, 적어 뒀어!"]
@@ -735,14 +737,14 @@ def test_a_memo_is_saved_and_shown_but_not_read_aloud(pet, tmp_path):
 def test_a_memo_is_shown_without_a_voice_too(pet):
     pet.voice.event.emit("failed", "x")
     pet.ears.heard.emit("モモちゃん、牛乳ってメモして", "ja")
-    pet.brain.noted.emit("うん！", "牛乳")
+    pet.brain.wished.emit("うん！", Wishes("牛乳"))
     assert pet.bubble.text == "うん！\n\nメモ: 牛乳"
 
 
 @pytest.mark.parametrize("memo", ["가" * 300, "가\n" * 100])
 def test_a_long_memo_is_saved_whole_but_shown_in_part(pet, tmp_path, memo):
     pet.ears.heard.emit("모모야, 이거 메모해 줘", "ko")
-    pet.brain.noted.emit("응!", memo)
+    pet.brain.wished.emit("응!", Wishes(memo))
     pet.voice.event.emit("started", None)
     assert pet.bubble.text.endswith("가" + app.MEMO_GOES_ON["ko"])
     assert len(pet.bubble.text) < 240 and pet.bubble.text.count("\n") < 12
@@ -755,7 +757,7 @@ def test_the_pet_admits_that_a_memo_was_not_saved(pet, tmp_path, monkeypatch):
     monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
     (tmp_path / "memos").write_text("a file where the folder should be", encoding="utf-8")
     pet.ears.heard.emit("모모야, 우유 사는 거 메모해 줘", "ko")
-    pet.brain.noted.emit("응, 적어 뒀어!", "우유")
+    pet.brain.wished.emit("응, 적어 뒀어!", Wishes("우유"))
     pet.voice.event.emit("started", None)
     assert pet.voice.said == [app.MEMO_FAILED["ko"]]
     assert pet.bubble.text.startswith(app.MEMO_FAILED["ko"])
@@ -769,7 +771,7 @@ def test_the_pet_listens_again_after_a_screen_reader_read_the_memo(pet, monkeypa
     monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
     monkeypatch.setattr(app, "screen_reader_running", lambda: True)
     pet.ears.heard.emit("모모야, 이거 메모해 줘", "ko")
-    pet.brain.noted.emit("응!", "가" * 80)
+    pet.brain.wished.emit("응!", Wishes("가" * 80))
     pet.voice.event.emit("started", None)
     pet.voice.event.emit("finished", None)
     assert pet._listen_again.interval() >= 10_000
@@ -1214,7 +1216,7 @@ def notes(pet, monkeypatch):
 def test_a_reminder_is_set_before_the_pet_says_so(pet):
     pet.ears.heard.emit("모모, 한 시간 뒤에 약 먹으라고 알려 줘", "ko")
     assert pet.brain.reminders == [("없음", "")]
-    pet.brain.arranged.emit("응, 알려 줄게!", Plan(add=[reminder()]), "")
+    pet.brain.wished.emit("응, 알려 줄게!", Wishes(plan=Plan(add=[reminder()])))
     (added,) = pet.reminders.all()
     assert pet.voice.said == ["응, 알려 줄게!"]
     pet.voice.event.emit("started", None)
@@ -1225,7 +1227,8 @@ def test_a_reminder_is_changed_and_a_memo_kept_in_one_answer(pet, tmp_path):
     old = set_reminder(pet)
     pet.ears.heard.emit("モモちゃん、薬を二時間後にして、メモもして", "ja")
     assert pet.brain.reminders == [(pet.reminders.for_claude(), "")]
-    pet.brain.arranged.emit("うん！", Plan(add=[reminder("薬", minutes=120)], remove={old.id}), "薬")
+    plan = Plan(add=[reminder("薬", minutes=120)], remove={old.id})
+    pet.brain.wished.emit("うん！", Wishes("薬", plan))
     (new,) = pet.reminders.all()
     assert pet._memo.strip().split("\n\n") == [
         f"消したお知らせ: 약 먹기 — {describe(old, 'ja')}",
@@ -1243,7 +1246,7 @@ def test_the_pet_never_promises_a_reminder_it_did_not_set(pet, problem, monkeypa
     if problem == "unsaved":
         monkeypatch.setattr(pet.reminders, "_save", lambda _: (_ for _ in ()).throw(OSError(28, "꽉 참")))
     pet.ears.heard.emit("모모, 알려 줘", "ko")
-    pet.brain.arranged.emit("응, 알려 줄게!", plan, "")
+    pet.brain.wished.emit("응, 알려 줄게!", Wishes(plan=plan))
     assert pet.voice.said == [app.REMINDER_PROBLEMS[problem]["ko"]]
     assert pet._memo == ("\n\n저장 안 된 이유: 꽉 참" if problem == "unsaved" else "")
     assert pet.reminders.all() == []
@@ -1252,7 +1255,7 @@ def test_the_pet_never_promises_a_reminder_it_did_not_set(pet, problem, monkeypa
 def test_a_long_list_of_reminders_is_cut_short(pet):
     plan = Plan(add=[reminder(f"{number}번째") for number in range(7)])
     pet.ears.heard.emit("모모, 알려 줘", "ko")
-    pet.brain.arranged.emit("응!", plan, "")
+    pet.brain.wished.emit("응!", Wishes(plan=plan))
     lines = pet._memo.strip().splitlines()
     assert (len(lines), lines[-1]) == (app.REMINDER_LINES + 1, "… 그 밖에 2개")
 
@@ -1295,18 +1298,15 @@ def test_a_reminder_is_not_just_told_any_more_after_a_while(pet, notes):
     assert pet.brain.reminders == [("없음", "")]
 
 
-@pytest.mark.parametrize("what", ["noted", "arranged"])
-def test_a_reminder_is_told_to_claude_only_once(pet, notes, what):
+@pytest.mark.parametrize("wishes", [Wishes("약"), Wishes(plan=Plan(problem="unclear")), Wishes(sleep=True)])
+def test_a_reminder_is_told_to_claude_only_once(pet, notes, wishes):
     set_reminder(pet, minutes=0)
     pet._look_for_reminders()
     for _ in range(2):
         pet.voice.event.emit("finished", None)
         finish(pet._listen_again)
-        pet.ears.heard.emit("다시 알려 줘", "ko")
-        if what == "noted":
-            pet.brain.noted.emit("응!", "약")
-        else:
-            pet.brain.arranged.emit("응!", Plan(problem="unclear"), "")
+        pet.ears.heard.emit("모모, 다시 알려 줘", "ko")
+        pet.brain.wished.emit("응!", wishes)
     assert pet.brain.reminders == [("없음", "약 먹기"), ("없음", "")]
 
 
@@ -1737,6 +1737,154 @@ def test_recording_is_off_until_the_user_turns_it_on_and_always_visible(pet):
     assert not pet.watcher._clock.isActive()
     assert pet.bubble.text == app.NOT_RECORDING
     assert pet.tray.toolTip() == "모모"
+
+
+def say(pet, text, wishes, language="ko"):
+    """A sentence, and what Claude found that the user wants."""
+    pet.ears.heard.emit(text, language)
+    pet.brain.wished.emit("응!", wishes)
+    said, shown = pet.voice.said[-1], pet._memo.strip()
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    return said, shown
+
+
+def test_claude_knows_whether_the_pet_records(pet):
+    for on in (False, True, False):
+        pet.ears.heard.emit("모모, 지금 활동 기록하고 있어?", "ko")
+        assert pet.brain.recording[-1] is on
+        pet.brain.answered.emit("응!")
+        pet.voice.event.emit("finished", None)
+        finish(pet._listen_again)
+        pet._recording.trigger()
+
+
+def test_the_user_can_turn_recording_on_and_off_by_voice(pet, monkeypatch):
+    pet._recording.trigger()
+    asked = []
+    monkeypatch.setattr(app, "sure", lambda *about: asked.append(about))
+    assert say(pet, "모모, 활동 기록 꺼 줘", Wishes(record="off")) == ("응!", "활동 기록: 꺼짐")
+    assert not (pet.watcher.recording or settings.is_on("record") or pet._recording.isChecked())
+    assert say(pet, "모모, 아니다, 다시 켜", Wishes(record="on")) == ("응!", "활동 기록: 켜짐")
+    assert pet.watcher.recording and settings.is_on("record") and pet._recording.isChecked()
+    assert pet.tray.toolTip() == "모모: 활동 기록 중"
+    assert say(pet, "記録つけて", Wishes(record="on"), "ja") == ("응!", "活動の記録: オン")
+    assert say(pet, "記録やめて", Wishes(record="off"), "ja") == ("응!", "活動の記録: オフ")
+    QApplication.processEvents()
+    assert asked == []  # The user has agreed before.
+
+
+@pytest.mark.parametrize("agrees", [False, True])
+def test_the_first_time_recording_needs_more_than_a_word(pet, monkeypatch, agrees):
+    asked = []
+    monkeypatch.setattr(app, "sure", lambda *about: asked.append(about) or agrees)
+    assert say(pet, "모모, 기록 끄기", Wishes(record="off")) == ("응!", "활동 기록: 꺼짐")
+    assert say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on")) == (app.RECORD_PROBLEMS["ask"]["ko"], "")
+    assert not pet.watcher.recording
+    QApplication.processEvents()
+    assert asked == [(app.MAY_RECORD, app.ABOUT_RECORDING, "기록 시작")]
+    assert pet.watcher.recording is pet._recording.isChecked() is settings.is_on("record") is agrees
+
+
+def test_the_question_about_recording_opens_only_once(pet, monkeypatch):
+    asked = []
+    monkeypatch.setattr(app.QApplication, "activeModalWidget", lambda: pet.bubble)
+    monkeypatch.setattr(app, "sure", lambda *about: asked.append(about))
+    say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on"))
+    QApplication.processEvents()
+    assert asked == []
+
+
+@pytest.mark.parametrize("problem", ["unclear", "looked_up"])
+def test_recording_stays_as_it_is_when_the_wish_may_be_wrong(pet, problem):
+    pet._recording.trigger()
+    assert say(pet, "모모, 기록", Wishes(record=problem)) == (app.RECORD_PROBLEMS[problem]["ko"], "")
+    assert pet.watcher.recording
+
+
+def test_the_pet_admits_that_it_could_not_switch_recording(pet, monkeypatch):
+    def fail(*_):
+        raise PermissionError(13, "읽기 전용")
+
+    turn = settings.turn
+    pet._recording.trigger()
+    monkeypatch.setattr(app.settings, "turn", fail)
+    reason = "저장 안 된 이유: 읽기 전용"
+    assert say(pet, "모모, 기록 꺼", Wishes(record="off")) == (app.RECORD_PROBLEMS["off"]["ko"], reason)
+    assert not pet.watcher.recording
+    assert say(pet, "모모, 기록 켜", Wishes(record="on")) == (app.RECORD_PROBLEMS["on"]["ko"], reason)
+    monkeypatch.setattr(app.settings, "turn", turn)
+    assert say(pet, "모모, 기록 켜", Wishes(record="on")) == ("응!", "활동 기록: 켜짐")
+    assert pet.watcher.recording
+    pet.watcher.stop()  # As after an "off" that could not be saved.
+    assert say(pet, "모모, 기록 꺼", Wishes(record="off")) == ("응!", "활동 기록: 꺼짐")
+    assert not settings.is_on("record")
+
+
+def test_everything_that_was_wished_is_done(pet, tmp_path):
+    pet._recording.trigger()
+    wishes = Wishes("우유", Plan(add=[reminder()]), "off", sleep=True)
+    said, shown = say(pet, "모모, 우유 적고, 한 시간 뒤에 약 알려 주고, 기록 끄고 자", wishes)
+    (added,) = pet.reminders.all()
+    assert (said, shown.split("\n\n")) == (
+        "응!",
+        [f"알림: 약 먹기 — {describe(added)}", "활동 기록: 꺼짐", "메모: 우유"],
+    )
+    assert pet.state == "idle"
+
+
+def test_the_pet_sleeps_at_once_when_the_user_wants_it(pet):
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    pet.brain.answered.emit("놀아!")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert say(pet, "나 이제 친구랑 얘기할게", Wishes(sleep=True)) == ("응!", "")
+    assert (pet.state, pet.window._mood) == ("idle", "dozing")
+    pet.ears.heard.emit("그래서 어제 어디 갔어?", "ko")  # To the friend.
+    assert len(pet.brain.asked) == 2
+    pet.ears.heard.emit("모모, 일어나", "ko")
+    pet.brain.answered.emit("응!")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "open"  # From now on as always.
+
+
+def test_a_reminder_does_not_open_the_ears_of_a_pet_that_was_told_to_sleep(pet, notes):
+    say(pet, "모모, 이제 자", Wishes(sleep=True))
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    assert pet.voice.said[-1] == "약 먹자!"
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "idle"
+    pet.ears.heard.emit("모모", "ko")
+    assert pet.state == "open"
+
+
+def test_the_pet_does_not_stay_quiet_forever(pet, words):
+    say(pet, "모모, 나 이제 잘게", Wishes(sleep=True))
+    finish(pet._forget)
+    pet._quiet_until -= app.QUIET
+    pet.watcher.moment.emit(CAME_BACK)
+    assert pet.state == "thinking"
+
+
+def test_a_pet_that_was_told_to_sleep_only_speaks_first_about_what_is_too_long(pet, words):
+    say(pet, "모모, 이제 자", Wishes(sleep=True))
+    finish(pet._forget)
+    pet.watcher.moment.emit(CAME_BACK)
+    assert (pet.state, words.taken) == ("idle", [])
+    pet.watcher.moment.emit(LONG_GAME)
+    pet.brain.answered.emit("잠깐 쉬자!")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    pet.watcher.moment.emit(CAME_BACK)
+    assert (pet.state, words.taken) == ("idle", [LONG_GAME])
+    pet.ears.heard.emit("모모", "ko")
+    finish(pet._talk_on)
+    finish(pet._forget)
+    pet.watcher.moment.emit(CAME_BACK)
+    assert pet.state == "thinking"
 
 
 def test_recording_goes_on_after_a_restart(pet):

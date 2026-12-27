@@ -13,7 +13,7 @@ from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from my_pet_agent import activity, eyes, memos, models, settings
-from my_pet_agent.brain import Brain, Question
+from my_pet_agent.brain import Brain, Question, Wishes
 from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running
@@ -21,7 +21,7 @@ from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
 from my_pet_agent.reminders_window import LOST, RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
-from my_pet_agent.watcher import Moment, Watcher
+from my_pet_agent.watcher import FREE, Moment, Watcher
 from my_pet_agent.worker import Worker
 
 GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
@@ -56,11 +56,33 @@ REMINDER_PROBLEMS = {
     },
     "unsaved": {"ko": "알림 목록을 저장하지 못했어.", "ja": "お知らせを保存できなかったよ。"},
 }
+RECORDS = {"ko": "활동 기록", "ja": "活動の記録"}
+ON_OFF = {"ko": {True: "켜짐", False: "꺼짐"}, "ja": {True: "オン", False: "オフ"}}
+RECORD_PROBLEMS = {
+    "unclear": {
+        "ko": "활동 기록을 켤지 끌지 못 알아들었어. 다시 말해 줄래?",
+        "ja": "活動の記録をつけるのか止めるのか、わからなかったよ。もう一度言ってくれる？",
+    },
+    "looked_up": {
+        "ko": "웹에서 찾아본 다음이라 활동 기록은 그대로 뒀어. 다시 말해 줄래?",
+        "ja": "ウェブで調べたあとだから、活動の記録はそのままだよ。もう一度言ってくれる？",
+    },
+    "ask": {
+        "ko": "처음 켤 때는 무엇을 적는지 알려 줘야 해. 화면에 띄운 안내를 읽고 눌러 줘.",
+        "ja": "初めてのときは、何を記録するか知らせることになってるんだ。画面の案内を読んで押してね。",
+    },
+    "on": {"ko": "활동 기록을 켜지 못했어.", "ja": "活動の記録をつけられなかったよ。"},
+    "off": {
+        "ko": "지금은 기록을 멈췄지만 저장을 못 해서, 설정 창을 닫거나 나를 다시 켜면 또 기록할 거야.",
+        "ja": "今は止めたけど保存できなくて、設定を閉じたり私をつけ直したりすると、また記録しちゃうよ。",
+    },
+}
 LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
 REMINDER_LINES = 5  # The bubble shows no more of them.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
 REMINDER_WAIT_SECONDS = 60  # The pet may still be getting ready. Later the bubble has to do.
+QUIET = timedelta(hours=6)  # Long enough for guests. The next morning the pet may speak first again.
 REMINDER_SOON = timedelta(minutes=1)  # First words this short before it would delay it or be cut off.
 # Said when Claude has no words for it, because the user counts on this one.
 TOO_LONG = {
@@ -78,7 +100,8 @@ ABOUT_RECORDING = (
     "지금 쓰는 창의 앱 이름과 제목, 쓴 시간을 이 PC에만 적고 30일이 지나면 지웁니다.\n\n"
     "펫이 먼저 말을 걸 때는 앱별 시간 요약을 Claude로 보냅니다. "
     "할 일을 권한 뒤에는 30초 동안 깨어 있어서, 그때 들리는 말도 Claude로 보냅니다.\n\n"
-    "창 제목 저장과 먼저 말 걸기는 설정에서 끌 수 있습니다."
+    "창 제목 저장과 먼저 말 걸기는 설정에서 끌 수 있습니다. "
+    "한 번 시작한 뒤에는 펫에게 말로도 켜고 끌 수 있습니다."
 )
 RECORDING = "이제 활동을 기록할게."
 NOT_RECORDING = "이제 활동을 기록하지 않을게. 그동안의 기록은 그대로 있어."
@@ -132,6 +155,7 @@ class Pet(QObject):
         self._moment: Moment | None = None  # Claude thinks about what to say first.
         self._words: str | None = None  # They wait until somebody has finished speaking.
         self._name_needed = False  # After these words the pet sleeps until it is called.
+        self._quiet_until = datetime.min  # The user talks to others, so only its name opens its ears.
         self._hearing = False  # Somebody is speaking.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
         self._read_until = 0.0  # When a screen reader is through with the search words.
@@ -174,8 +198,7 @@ class Pet(QObject):
         self.ears.heard.connect(self._on_heard)
         self.ears.failed.connect(self._on_ears_failed)
         self.brain.answered.connect(self._on_answered)
-        self.brain.noted.connect(self._on_noted)
-        self.brain.arranged.connect(self._on_arranged)
+        self.brain.wished.connect(self._on_wished)
         self.brain.searching.connect(self._on_searching)
         self.brain.wants_to_look.connect(self._on_wants_to_look)
         self.brain.kept_quiet.connect(self._on_kept_quiet)
@@ -401,6 +424,7 @@ class Pet(QObject):
         if self.state == "idle" and not is_call(text):
             return
         if self.state == "idle":
+            self._quiet_until = datetime.min
             self.window.hop()
             # Calling only the name starts the timer again, so what was found then still counts.
             paused = FORGET_MS - self._forget.remainingTime() > NEW_TOPIC_MS
@@ -421,8 +445,9 @@ class Pet(QObject):
         else:
             self.bubble.say("…", aloud=True)
         may_look = self._may_look and not picture
-        known = self.reminders.for_claude(), self._reminded
-        self.brain.ask(Question(text, language, picture, self._new_topic, may_look, *known))
+        known = {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
+        known["recording"] = self.watcher.recording
+        self.brain.ask(Question(text, language, picture, self._new_topic, may_look, **known))
         self._new_topic = False
 
     def _look(self, text: str) -> str | None:
@@ -469,6 +494,8 @@ class Pet(QObject):
         soon = self.reminders.is_due(datetime.now() + REMINDER_SOON)
         busy = self.state != "idle" or self._hearing or self._forget.isActive() or told or soon
         if busy or not self._greeted or not self._may_listen():
+            return
+        if datetime.now() < self._quiet_until and moment.kind == FREE:  # Too long is still too long.
             return
         self._moment = moment
         self._talked = True
@@ -529,11 +556,20 @@ class Pet(QObject):
             self._drop_reminded()
             self._reply(text)
 
-    def _on_noted(self, text: str, memo: str) -> None:
+    def _on_wished(self, text: str, wishes: Wishes) -> None:
         self._brain_problem = None
         self._drop_reminded()
-        problem, shown = self._keep_memo(memo)
-        self._reply(problem or text, shown)
+        done = []
+        if wishes.plan:
+            done.append(self._arrange(wishes.plan))
+        if wishes.record:
+            done.append(self._switch_recording(wishes.record))
+        if wishes.memo:
+            done.append(self._keep_memo(wishes.memo))
+        if wishes.sleep:
+            self._quiet_until = datetime.now() + QUIET
+        problems = " ".join(problem for problem, _ in done if problem)
+        self._reply(problems or text, "".join(shown for _, shown in done))
 
     def _keep_memo(self, memo: str) -> tuple[str, str]:
         """What to say when it went wrong, and what the bubble shows."""
@@ -544,15 +580,6 @@ class Pet(QObject):
             return MEMO_FAILED[language], f"\n\n{NOT_SAVED[language]}: {problem.strerror or problem}"
         start = "\n".join(memo.splitlines()[:MEMO_LINES])[:MEMO_LETTERS].rstrip()
         return "", f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}"
-
-    def _on_arranged(self, text: str, plan: Plan, memo: str) -> None:
-        self._brain_problem = None
-        self._drop_reminded()
-        problem, shown = self._arrange(plan)
-        if memo:
-            memo_problem, memo_shown = self._keep_memo(memo)
-            problem, shown = f"{problem} {memo_problem}".strip(), shown + memo_shown
-        self._reply(problem or text, shown)
 
     def _arrange(self, plan: Plan) -> tuple[str, str]:
         """What to say when it went wrong, and what the bubble shows."""
@@ -706,6 +733,9 @@ class Pet(QObject):
         if not self._may_listen():
             self._rest("듣기가 꺼져 있거나 설정 창이 열려 있음")
             return
+        if datetime.now() < self._quiet_until:
+            self._rest("자거나 조용히 있어 달라고 함")
+            return
         if self._name_needed:
             self._rest("오래 한다고 알린 뒤라 이름을 기다림")
             return
@@ -759,23 +789,42 @@ class Pet(QObject):
 
     def _toggle_recording(self) -> None:
         on = self._recording.isChecked()
+        if on and not sure(MAY_RECORD, ABOUT_RECORDING, "기록 시작"):
+            self._show_signs()
+            return
+        if problem := self._record(on):
+            self._tell(f"{RECORD_PROBLEMS['on' if on else 'off']['ko']} {problem}")
+        else:
+            self._tell(RECORDING if on else NOT_RECORDING)
+
+    def _record(self, on: bool) -> str:
+        """Returns why the choice could not be saved."""
         if not on:
             self.watcher.stop()  # Even when the choice cannot be saved.
             self._drop_moment()
-        elif not sure(MAY_RECORD, ABOUT_RECORDING, "기록 시작"):
-            self._show_signs()
-            return
         try:
             settings.turn("record", on)
         except OSError as problem:
-            news = f"활동 기록 설정을 저장하지 못했어. {problem.strerror or ''}".strip()
-            if not on:
-                news += "\n지금은 멈췄지만, 설정 창을 닫거나 나를 다시 켜면 또 기록할 거야."
+            return problem.strerror or str(problem)
         else:
             self.watcher.start()
-            news = RECORDING if on else NOT_RECORDING
-        self._show_signs()
-        self._tell(news)
+            return ""
+        finally:
+            self._show_signs()
+
+    def _switch_recording(self, wish: str) -> tuple[str, str]:
+        """What to say when it went wrong, and what the bubble shows."""
+        language, on = self.ears.language, wish == "on"
+        if on and not settings.agreed_to_record():
+            wish = "ask"
+            if not QApplication.activeModalWidget():  # The user may ask again before reading it.
+                QTimer.singleShot(0, self._recording.trigger)
+        if wish not in ("on", "off"):
+            return RECORD_PROBLEMS[wish][language], ""
+        done = self.watcher.recording == settings.is_on("record") == on
+        if not done and (problem := self._record(on)):
+            return RECORD_PROBLEMS[wish][language], f"\n\n{NOT_SAVED[language]}: {problem}"
+        return "", f"\n\n{RECORDS[language]}: {ON_OFF[language][self.watcher.recording]}"
 
     def _show_activity(self) -> None:
         self.watcher.save()
@@ -876,6 +925,7 @@ class Pet(QObject):
 
 def sure(question: str, about: str, yes: str) -> bool:
     box = QMessageBox(QMessageBox.Icon.Question, "활동 기록", question)
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)  # Asked for by voice, it would open behind.
     box.setInformativeText(about)
     go = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
     no = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
