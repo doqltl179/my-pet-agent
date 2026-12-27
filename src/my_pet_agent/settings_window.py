@@ -8,6 +8,7 @@ import soundfile
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QGroupBox,
@@ -18,11 +19,12 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from my_pet_agent import models, settings
+from my_pet_agent import activity, models, settings
 from my_pet_agent.pet_window import announce
 from my_pet_agent.voice import design
 from my_pet_agent.worker import Worker
@@ -35,6 +37,26 @@ ABOUT_NAMES = (
     "창을 닫으면 바뀝니다. 흔한 낱말은 피하세요. 부르지 않았을 때 대답하거나, "
     "일본어에서는 한자로 받아 적혀 불러도 알아듣지 못할 수 있습니다."
 )
+ABOUT_RECORDS = "펫을 오른쪽 클릭해 '활동 기록'에서 켜고 끕니다. 창을 닫으면 바뀝니다."
+ABOUT_TITLES = (
+    "이 PC에만 저장합니다. 브라우저는 엣지의 제목만 저장합니다. "
+    "크롬 같은 다른 브라우저는 시크릿 창인지 알 수 없어서 저장하지 않습니다."
+)
+ABOUT_FIRST_WORDS = "이때만 앱별 시간 요약을 Claude로 보냅니다. '듣기'가 꺼져 있으면 말을 걸지 않습니다."
+
+
+class Hours(QSpinBox):
+    """The wheel scrolls the window instead of changing a number nobody looked at."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setRange(1, settings.MOST_HOURS)
+        self.setSuffix("시간")
+        self.setAccessibleDescription(ABOUT_RECORDS)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
 
 
 class SettingsWindow(QWidget):
@@ -69,6 +91,22 @@ class SettingsWindow(QWidget):
         form.addRow("일본어로 부를 때", self._names["ja"])
         form.addRow(self._about_names)
         self._show_names()
+
+        self._switches = {
+            "record_titles": QCheckBox("창 제목도 저장하기"),
+            "speak_first": QCheckBox("펫이 먼저 말 걸기"),
+        }
+        self._hours = {"game": Hours(), "youtube": Hours()}
+        records = QGroupBox("활동 기록")
+        form = QFormLayout(records)
+        for switch, about in zip(self._switches.values(), (ABOUT_TITLES, ABOUT_FIRST_WORDS), strict=True):
+            switch.setAccessibleDescription(about)
+            form.addRow(switch)
+            form.addRow(_wrapped(about))
+        for kind, field in self._hours.items():
+            form.addRow(f"쉬지 않고 한 {activity.KINDS[kind]} 알리기", field)
+        form.addRow(_wrapped(ABOUT_RECORDS))
+        self._show_records()
 
         self._voices = QComboBox()
         self._listen = QPushButton("들어보기")
@@ -111,6 +149,7 @@ class SettingsWindow(QWidget):
         layout.addWidget(QLabel("이 창이 열려 있는 동안 펫은 듣지 않습니다."))
         layout.addWidget(talk)
         layout.addWidget(call)
+        layout.addWidget(records)
         layout.addWidget(choose)
         layout.addWidget(create)
         # With large text the window can be taller than the screen.
@@ -145,6 +184,7 @@ class SettingsWindow(QWidget):
     def showEvent(self, event) -> None:
         self._language.setCurrentIndex(self._language.findData(settings.language()))
         self._show_names()
+        self._show_records()
         self._voices.clear()
         self._voices.addItems(list(settings.voices()))
         self._voices.setCurrentText(settings.chosen_voice().name)
@@ -154,6 +194,7 @@ class SettingsWindow(QWidget):
     def closeEvent(self, event) -> None:
         QGuiApplication.inputMethod().commit()  # The last letter may still be in the making.
         problems = self._save_names()
+        self._save_records()
         sounddevice.stop()
         if self._designer.running:
             self._designer.stop()
@@ -170,6 +211,21 @@ class SettingsWindow(QWidget):
         self._make.setEnabled(not busy and bool(self._description.toPlainText().strip()))
         self._listen_draft.setEnabled(drafted)
         self._save.setEnabled(drafted and bool(self._name.text().strip()))
+
+    def _show_records(self) -> None:
+        for name, switch in self._switches.items():
+            switch.setChecked(settings.is_on(name))
+        for kind, field in self._hours.items():
+            field.setValue(settings.hours(kind))
+
+    def _save_records(self) -> None:
+        for name, switch in self._switches.items():
+            if switch.isChecked() != settings.is_on(name):
+                settings.turn(name, switch.isChecked())
+        for kind, field in self._hours.items():
+            field.interpretText()  # A number may be typed but not entered yet.
+            if field.value() != settings.hours(kind):
+                settings.choose_hours(kind, field.value())
 
     def _show_names(self) -> None:
         for key, name in settings.names().items():
@@ -263,3 +319,9 @@ class SettingsWindow(QWidget):
         self._described = ""
         self._refresh()
         self._apply_choice()
+
+
+def _wrapped(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    return label

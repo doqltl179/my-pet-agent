@@ -93,3 +93,19 @@ def test_unusable_stored_names_mean_the_default(home):
     home.mkdir()
     (home / "settings.json").write_text('{"name_ko": ".*", "name_ja": 3}', encoding="utf-8")
     assert settings.names() == settings.NAMES
+
+
+def test_nothing_is_recorded_by_default():
+    assert not settings.is_on("record")
+    settings.turn("record", True)
+    assert settings.is_on("record")
+
+
+@pytest.mark.parametrize("stored", ["0", "13", "-1", "true", '"2"', "2.5"])
+def test_unusable_hours_mean_the_default(home, stored):
+    home.mkdir()
+    (home / "settings.json").write_text(f'{{"hours_game": {stored}, "record": "no"}}', encoding="utf-8")
+    assert settings.hours("game") == settings.HOURS["game"]
+    assert not settings.is_on("record")
+    settings.choose_hours("game", 5)
+    assert settings.hours("game") == 5

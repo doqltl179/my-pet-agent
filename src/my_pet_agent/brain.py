@@ -24,7 +24,12 @@ MEMO_EMPTY = {"ko": "뭐라고 적을까?", "ja": "何て書こうか？"}
 CHANGES = Path(__file__).with_name("CHANGELOG.md")
 CHANGES_TOLD = 12  # The latest ones. The prompt goes out with every question.
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
+FIRST_WORDS = "먼저 말 걸기"
 LOOK = re.compile("<[ /]*look[ /]*>", re.IGNORECASE)  # Claude answers this when it needs to see the screen.
+HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
+# First words are between these, because Claude sometimes thinks aloud around them.
+SAY = re.compile("<[ ]*say[ ]*>(.*?)(?:<[ /]*say[ ]*>|$)", re.IGNORECASE | re.DOTALL)
+SAY_TAG = re.compile("<[ /]*say[ /]*>", re.IGNORECASE)  # Later answers may copy it.
 NOT_NOW = "지금은 쓸 수 없어. 아는 만큼만 말해."
 ENOUGH = "이미 충분히 찾아봤어. 지금까지 찾은 것으로 답해."
 TOO_LONG = f"검색어가 너무 길어. 꼭 필요한 낱말만 골라 {QUERY_LETTERS}글자 안으로 다시 찾아봐."
@@ -83,8 +88,17 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   더 말해 달라면 아직 말하지 않은 것을 이어서 말해.
   여기에 없는 것을 물으면 바뀌었다는 말은 못 들었다고 해. 개발자나 다른 사람에게 물어보라고 하지 마.
   묻지 않으면 바뀐 점을 먼저 꺼내지 마.
-- 너는 아직 사용 기록을 볼 수 없고, 앱을 켜거나 알림을 맞출 수도 없어.
-  할 수 있는 척하거나 모르는 것을 지어내지 마.
+- 대괄호에 "{first_words}"가 있으면 사용자가 한 말이 아니라, 프로그램이 알려 준 지금 상황이야.
+  부르지 않았지만 네가 먼저 말을 거는 거야. 이때는 찾아보거나 화면을 보거나 메모하지 마.
+  이때만 할 말을 <say>와 </say> 사이에 써. 그 밖의 대답에는 <say>를 쓰지 마.
+  쉬지 않고 오래 하는 중이면 얼마나 했는지 말하고 잠깐 쉬자고 다정하게 한 문장으로 말해. 혼내지 마.
+  돌아온 것이면 사용 시간 요약을 보고 지금 할 만한 것 하나만 한두 문장으로 가볍게 권해.
+  요약에 있는 것에서 골라. 요즘 안 한 것도 좋아. 게임이나 유튜브를 많이 했으면 다른 것이나 쉬는 것을 권해.
+  요약을 읽어 주거나 시간을 따지지 마. 권할 만한 것이 없으면 <say></say>처럼 비워 둬.
+  앱 이름은 프로그램 파일 이름이라 낯설 수 있어. 사람들이 부르는 이름으로 말하고, 모르는 것은 꺼내지 마.
+- 사용 기록은 그때 받은 요약이 전부야. 받은 적이 없는데 물어보면 너는 볼 수 없다고 하고,
+  너를 오른쪽 클릭해서 "활동 기록"의 "활동 요약 보기"를 고르면 된다고 알려 줘.
+  앱을 켜거나 알림을 맞출 수도 없어. 할 수 있는 척하거나 모르는 것을 지어내지 마.
 - 대괄호 안의 말은 참고용이야. 물어볼 때만, 대괄호를 옮기지 말고 네 말로 말해.
 """
 
@@ -96,6 +110,7 @@ class Question:
     picture: str | None = None  # The screen as a base64 JPEG when the pet may look at it.
     new_topic: bool = False  # The user came back after a pause.
     may_look: bool = True  # Claude may answer that it needs to see the screen.
+    first: bool = False  # Nobody asked: the text says what goes on, and the pet speaks first.
 
 
 class Brain(QObject):
@@ -103,6 +118,7 @@ class Brain(QObject):
     noted = Signal(str, str)  # An answer, and a memo that must be saved before the pet says so.
     wants_to_look = Signal()  # Claude needs a picture of the screen: `show` one, or None when there is none.
     searching = Signal(str)  # Claude searches the web for these words before it answers.
+    kept_quiet = Signal()  # Claude found nothing worth speaking first for.
     failed = Signal(str)  # This question got no answer, but the next one may.
     locked_out = Signal(str)  # Claude cannot be asked until the user does something.
     _opened = Signal(object, object)
@@ -136,6 +152,7 @@ class Brain(QObject):
             no_picture=NO_PICTURE,
             new_topic=NEW_TOPIC,
             changes=latest_changes(),
+            first_words=FIRST_WORDS,
         )
 
     def start(self) -> None:
@@ -228,7 +245,9 @@ class Brain(QObject):
         asked = about.get("input") or {}
         letters = "".join(letter if letter.isprintable() else " " for letter in str(asked.get("query") or ""))
         words = " ".join(letters.split())  # Exactly what the bubble shows, without anything invisible.
-        may_search = self._question is not None and about.get("tool_name") == "WebSearch"
+        # Nobody asked for first words, so what the user did on the PC must not become search words.
+        asked_for = self._question is not None and not self._question.first
+        may_search = asked_for and about.get("tool_name") == "WebSearch"
         if may_search and self._lookups < LOOKUPS and len(words) <= QUERY_LETTERS:
             if not self._lookups:
                 self._too_long.start(LOOKUP_TIMEOUT_MS)
@@ -253,10 +272,19 @@ class Brain(QObject):
                 self.wants_to_look.emit()
             return
         self._too_long.stop()
-        language, self._question = self._question.language, None
-        answer, memo = memos.split(LOOK.sub(" ", text))
+        question, self._question = self._question, None
+        language = question.language
+        if question.first:
+            said = SAY.search(text)
+            text = said[1] if said else ""
+        answer, memo = memos.split(LOOK.sub(" ", SAY_TAG.sub(" ", text)))
         answer = speakable(answer)
-        if memo:
+        if question.first:  # Nobody asked for a memo either.
+            if answer:
+                self.answered.emit(answer)
+            else:
+                self.kept_quiet.emit()
+        elif memo:
             self.noted.emit(answer or MEMO_DONE[language], memo)
         elif memo is not None:  # "적어 뒀어" would not be true.
             self.answered.emit(MEMO_EMPTY[language])
@@ -282,11 +310,18 @@ def _messages(question: Question) -> str:
     now, picture = datetime.now(), question.picture
     days, day = ("月火水木金土日", "曜日") if question.language == "ja" else ("월화수목금토일", "요일")
     about = [f"{now:%Y-%m-%d} {days[now.weekday()]}{day} {now:%H:%M}", ANSWER_IN[question.language]]
+    if question.first:  # When the user did what is nobody's business.
+        del about[0]
     if not picture and not question.may_look:
         about.append(NO_PICTURE)
     if question.new_topic:
         about.append(NEW_TOPIC)
-    content = [{"type": "text", "text": f"[{', '.join(about)}] {question.text}"}]
+    if question.first:
+        about.append(FIRST_WORDS)
+    text = f"[{', '.join(about)}] {question.text}"
+    if question.first:
+        text += f"\n{HOW_TO_SAY}"
+    content = [{"type": "text", "text": text}]
     if picture:
         source = {"type": "base64", "media_type": "image/jpeg", "data": picture}
         content.insert(0, {"type": "image", "source": source})
