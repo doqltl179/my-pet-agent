@@ -41,12 +41,16 @@ TOO_LONG = {
         "ja": "ユーチューブ、ずっと見てるよ。ちょっと休もう！",
     },
 }
-RECORDING = (
-    "이제 앱 이름과 창 제목, 쓴 시간을 이 PC에만 기록할게.\n"
-    "내가 먼저 말을 걸 때는 앱별 시간 요약만 Claude로 보내. 설정에서 바꿀 수 있어."
+MAY_RECORD = "활동 기록을 시작할까요?"
+ABOUT_RECORDING = (
+    "지금 쓰는 창의 앱 이름과 제목, 쓴 시간을 이 PC에만 적고 30일이 지나면 지웁니다.\n\n"
+    "펫이 먼저 말을 걸 때는 앱별 시간 요약을 Claude로 보냅니다. "
+    "할 일을 권한 뒤에는 30초 동안 깨어 있어서, 그때 들리는 말도 Claude로 보냅니다.\n\n"
+    "창 제목 저장과 먼저 말 걸기는 설정에서 끌 수 있습니다."
 )
+RECORDING = "이제 활동을 기록할게."
 NOT_RECORDING = "이제 활동을 기록하지 않을게. 그동안의 기록은 그대로 있어."
-DELETE_RECORDS = "그동안의 활동 기록을 모두 지울까요? 되돌릴 수 없습니다."
+DELETE_RECORDS = "그동안의 활동 기록을 모두 지울까요?"
 GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
 VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
@@ -84,6 +88,8 @@ class Pet(QObject):
         self._may_look = True  # Claude may ask for the screen. A no lasts until a request or sleep.
         self._searching = False  # Claude searches the web for the answer.
         self._moment: Moment | None = None  # Claude thinks about what to say first.
+        self._name_needed = False  # After these words the pet sleeps until it is called.
+        self._hearing = False  # Somebody is speaking.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
         self._read_until = 0.0  # When a screen reader is through with the search words.
         self._voice_problem = self._brain_problem = self._clip = None
@@ -135,7 +141,6 @@ class Pet(QObject):
         records = self.menu.addMenu("활동 기록")
         self._recording = records.addAction("기록하기", self._toggle_recording)
         self._recording.setCheckable(True)
-        self._recording.setChecked(settings.is_on("record"))
         records.addAction("활동 요약 보기", self._show_activity)
         records.addAction("기록 모두 지우기…", self._delete_activity)
         self.menu.addSeparator()
@@ -155,6 +160,7 @@ class Pet(QObject):
         self._start_ears()
         self._start_voice()
         self.watcher.start()
+        self._show_signs()
 
     def close(self) -> None:
         self.watcher.stop()
@@ -291,21 +297,28 @@ class Pet(QObject):
             # It must never look awake while it ignores words without its name.
             mood = "dozing" if self._greeted and self._ears_ready else "sleeping"
         self.window.set_mood(mood)
-        if mood in ("thinking", "looking", "searching", "talking", "resting"):
+        # While it thinks about what to say first, the user can still call it.
+        if mood in ("thinking", "looking", "searching", "talking", "resting") and not self._moment:
+            self._hearing = False
             self.ears.cover()
         else:
             self.ears.uncover()
 
     def _on_speaking(self) -> None:
+        self._hearing = True
         self._greet.stop()
         if self.state == "open":
             self._talk_on.start(max(SENTENCE_MS, self._talk_on.remainingTime()))
 
     def _on_quiet(self) -> None:
+        self._hearing = False
         if self.state == "open":
             self._talk_on.start(max(0, int((self._open_until - time.monotonic()) * 1000)))
 
     def _on_heard(self, text: str, language: str) -> None:
+        self._hearing = False
+        if self._may_listen() and is_call(text):
+            self._drop_moment()  # The user comes first.
         # A sentence can arrive after the user turned listening off.
         if not self._may_listen() or self.state not in ("idle", "open"):
             return
@@ -365,7 +378,8 @@ class Pet(QObject):
 
     def _show_signs(self) -> None:
         """The user can always see that the pet looks at the screen, and that it records."""
-        recording = self._recording.isChecked()
+        recording = self.watcher.recording
+        self._recording.setChecked(recording)
         self.window.set_watching(self._watching)
         self.window.set_recording(recording)
         signs = ["화면 보기 켜짐"] * self._watching + ["활동 기록 중"] * recording
@@ -373,9 +387,9 @@ class Pet(QObject):
 
     def _on_moment(self, moment: Moment) -> None:
         """Speak first, unless the pet is busy or told to rest, or has just had a conversation."""
-        if self.state != "idle" or not self._greeted or not self._may_listen() or self._forget.isActive():
+        busy = self.state != "idle" or self._hearing or self._forget.isActive()
+        if busy or not self._greeted or not self._may_listen():
             return
-        self.watcher.take(moment)
         self._moment = moment
         self._set_state("thinking")  # Without a bubble: Claude may find nothing to say.
         self.brain.ask(Question(moment.facts, self.ears.language, may_look=False, first=True))
@@ -384,14 +398,25 @@ class Pet(QObject):
         self.brain.start()  # The next conversation need not know about this.
         self._end_moment()
 
-    def _end_moment(self) -> None:
-        """Claude had no words for this moment."""
+    def _end_moment(self, words: str = "") -> None:
+        """Say Claude's words. Without any, only what went on for too long is told."""
         moment, self._moment = self._moment, None
-        self._rename_after_answer = False  # The next conversation is a new one anyway.
-        if moment.kind in TOO_LONG:
-            self.watcher.spoke(moment)
-            self._reply(TOO_LONG[moment.kind][self.ears.language])
-        else:
+        self.watcher.take(moment)
+        if not words and moment.kind in TOO_LONG:
+            words = TOO_LONG[moment.kind][self.ears.language]
+        if not words:
+            self._rest()
+            return
+        self.watcher.spoke(moment)
+        # Nobody expects a voice now. It must not talk over a screen reader, which reads the bubble instead.
+        self._reply(words, aloud=not screen_reader_running())
+        self._name_needed = moment.kind in TOO_LONG  # What a game or video says is not for Claude.
+
+    def _drop_moment(self) -> None:
+        """The watcher does not learn of it, so the moment may come again."""
+        if self._moment:
+            self._moment = None
+            self.brain.start()
             self._rest()
 
     def _on_searching(self, words: str) -> None:
@@ -411,9 +436,9 @@ class Pet(QObject):
     def _on_answered(self, text: str) -> None:
         self._brain_problem = None
         if self._moment:
-            self.watcher.spoke(self._moment)
-            self._moment = None
-        self._reply(text)
+            self._end_moment(text)
+        else:
+            self._reply(text)
 
     def _on_noted(self, text: str, memo: str) -> None:
         self._brain_problem = None
@@ -426,11 +451,11 @@ class Pet(QObject):
         start = "\n".join(memo.splitlines()[:MEMO_LINES])[:MEMO_LETTERS].rstrip()
         self._reply(text, f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}")
 
-    def _reply(self, text: str, memo: str = "") -> None:
+    def _reply(self, text: str, memo: str = "", aloud: bool = True) -> None:
         self._talk_on.stop()
         self._answer, self._memo = text, memo
         self._set_state("talking")
-        if self._voice_ready:
+        if self._voice_ready and aloud:
             self._say(text)
         else:
             self._show_only()
@@ -512,7 +537,7 @@ class Pet(QObject):
             self._rename_after_answer = False
             self.brain.start()
         self._forget.start()
-        if not self._may_listen():
+        if self._name_needed or not self._may_listen():
             self._rest()
             return
         talk_on = TALK_ON_WITH_READER_MS if screen_reader_running() else TALK_ON_MS
@@ -529,6 +554,7 @@ class Pet(QObject):
             timer.stop()
         self._watch(False)
         self._may_look = True
+        self._name_needed = False
         self._set_state("idle")
 
     # Menu and settings
@@ -550,12 +576,21 @@ class Pet(QObject):
 
     def _toggle_recording(self) -> None:
         on = self._recording.isChecked()
-        settings.turn("record", on)
-        self.watcher.start()
-        self._show_signs()
-        if self.state == "idle":  # Otherwise the bubble holds an answer.
+        if not on:
+            self.watcher.stop()  # Even when the choice cannot be saved.
+            self._drop_moment()
+        elif not sure(MAY_RECORD, ABOUT_RECORDING, "기록 시작"):
+            self._show_signs()
+            return
+        try:
+            settings.turn("record", on)
+        except OSError as problem:
+            news = f"활동 기록 설정을 저장하지 못했어. {problem.strerror or ''}".strip()
+        else:
+            self.watcher.start()
             news = RECORDING if on else NOT_RECORDING
-            self.bubble.say(news, reading_seconds(news))
+        self._show_signs()
+        self._tell(news)
 
     def _show_activity(self) -> None:
         self.watcher.save()
@@ -565,24 +600,28 @@ class Pet(QObject):
             self.bubble.say(f"활동 요약을 열지 못했어. {problem.strerror or ''}".strip(), 8)
 
     def _delete_activity(self) -> None:
-        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
-        if QMessageBox.question(None, "활동 기록 지우기", DELETE_RECORDS, yes | no, no) != yes:
+        if not sure(DELETE_RECORDS, "되돌릴 수 없습니다.", "모두 지우기"):
             return
         try:
             self.watcher.forget()
             news = "활동 기록을 모두 지웠어."
         except OSError as problem:
             news = f"활동 기록을 다 지우지 못했어. {problem.strerror or ''}".strip()
-        self.bubble.say(news, 8)
+        self._tell(news)
 
     def _on_recording_failed(self, reason: str) -> None:
-        if self._bubble_is_free():
-            news = f"활동을 기록하지 못하고 있어. {reason}"
+        self._tell(f"활동을 기록하지 못하고 있어. {reason}")
+
+    def _tell(self, news: str) -> None:
+        if self.state == "idle":
             self.bubble.say(news, reading_seconds(news))
+        else:  # The bubble holds an answer.
+            self.tray.showMessage(self._names["ko"], news)
 
     def _on_settings_closed(self, name_problems: dict[str, str]) -> None:
         QTimer.singleShot(ECHO_MS, self._on_settings_gone)
         self.watcher.start()  # With the new limits.
+        self._show_signs()
         if not self.voice.running or settings.chosen_voice() != self._clip:
             self._start_voice()
         renamed = settings.names() != self._names
@@ -594,11 +633,7 @@ class Pet(QObject):
             if self._bubble_is_free():
                 self.bubble.say(GETTING_READY, LOADING_PAUSE_SECONDS)
         if name_problems:  # The window is gone, and the user may be calling the new name already.
-            problem = " ".join(["이름을 바꾸지 못했어.", *name_problems.values()])
-            if self.state == "idle":
-                self.bubble.say(problem, reading_seconds(problem))
-            else:  # The bubble holds an answer.
-                self.tray.showMessage(self._names["ko"], problem)
+            self._tell(" ".join(["이름을 바꾸지 못했어.", *name_problems.values()]))
 
     def _rename(self) -> None:
         self._names = settings.names()
@@ -632,6 +667,7 @@ class Pet(QObject):
 
     def _stop_conversation(self) -> None:
         """Stop waiting for more, but let an answer that is on its way finish."""
+        self._drop_moment()
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
@@ -648,6 +684,17 @@ class Pet(QObject):
         self.window.render(painter, QPoint())
         painter.end()
         return QIcon(picture)
+
+
+def sure(question: str, about: str, yes: str) -> bool:
+    box = QMessageBox(QMessageBox.Icon.Question, "활동 기록", question)
+    box.setInformativeText(about)
+    go = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
+    no = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(no)  # Enter alone changes nothing.
+    box.setEscapeButton(no)
+    box.exec()
+    return box.clickedButton() == go
 
 
 def run() -> int:
