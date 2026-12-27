@@ -164,8 +164,8 @@ def _even(chunks):
             if starts:
                 wanted = loudness
         if len(chunk):
-            most = min(LOUDEST / max(np.abs(chunk).max(), SILENCE), MOST_GAIN)
-            drop = np.interp(np.arange(len(chunk)), [0, rate * DROP_SECONDS], [max(gain, most), most])
+            most = LOUDEST / max(np.abs(chunk).max(), SILENCE)
+            drop = np.interp(np.arange(len(chunk)), [0, rate * DROP_SECONDS], [gain, most])
             wish = min(wanted / loudness, MOST_GAIN) if loudness else 1.0
             gains = np.minimum(np.linspace(gain, wish, len(chunk)), drop)
             gain = gains[-1]

@@ -95,6 +95,7 @@ def test_the_loudness_changes_without_jumps():
 def test_a_loud_word_after_quiet_ones_is_turned_down_without_a_click(quiet_start):
     pieces = [np.full(PIECE, loudness, np.float32) for loudness in [0.2] * 4 + [0.05] * 20 + [0.6] * 4]
     pieces[24][:quiet_start] = 0.05
+    pieces[15][PIECE // 2] = 0.8  # A click of the tongue: only this piece is turned down.
     evened = [after for after, _ in voice._even((piece, RATE) for piece in pieces)]
     gains = np.concatenate([after / before for after, before in zip(evened, pieces, strict=True)])
     assert gains.max() > 3.5  # So the loud word must be turned down.
