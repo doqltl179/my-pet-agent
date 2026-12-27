@@ -34,6 +34,7 @@ VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
 TALK_ON_MS = 30_000  # No name is needed when the next sentence starts this soon after an answer.
+TALK_ON_WITH_READER_MS = 8_000  # A screen reader talks all the time, and the pet would answer it.
 SENTENCE_MS = 20_000  # The longest sentence to wait for.
 ANSWER_SECONDS = 8  # The bubble stays at least this long after the voice has said it.
 TELL_PROGRESS_SECONDS = 15
@@ -418,8 +419,9 @@ class Pet(QObject):
         if not self._may_listen():
             self._rest()
             return
-        self._open_until = time.monotonic() + TALK_ON_MS / 1000
-        self._talk_on.start(TALK_ON_MS)
+        talk_on = TALK_ON_WITH_READER_MS if screen_reader_running() else TALK_ON_MS
+        self._open_until = time.monotonic() + talk_on / 1000
+        self._talk_on.start(talk_on)
         self._set_state("open")
 
     def _fall_asleep(self) -> None:

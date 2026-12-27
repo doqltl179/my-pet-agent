@@ -152,6 +152,15 @@ def test_the_pet_looks_awake_exactly_while_it_needs_no_name(pet):
     assert pet.window._mood == "dozing"
 
 
+def test_the_pet_soon_sleeps_beside_a_screen_reader(pet, monkeypatch):
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    pet.ears.heard.emit("모모야", "ko")
+    assert pet._talk_on.remainingTime() <= 8000  # Whatever it reads aloud would go to Claude.
+    pet.ears.speaking.emit()
+    pet.ears.quiet.emit()
+    assert pet._talk_on.remainingTime() <= 8000
+
+
 def test_falling_asleep_is_told_to_a_screen_reader(pet, monkeypatch):
     said = []
     monkeypatch.setattr(app, "announce", lambda _, text: said.append(text))
