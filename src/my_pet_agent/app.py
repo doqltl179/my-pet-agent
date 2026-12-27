@@ -29,7 +29,7 @@ MEMO_FAILED = {"ko": "메모를 저장하지 못했어.", "ja": "メモを保存
 NOT_SAVED = {"ko": "저장 안 된 이유", "ja": "保存できなかった理由"}
 MEMO_LINES, MEMO_LETTERS = 8, 200  # The bubble shows the start of a longer memo.
 MEMO_GOES_ON = {"ko": "… 나머지는 '메모 보기'에 있어.", "ja": "… 続きは「메모 보기」にあるよ。"}
-GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
+GETTING_READY = "모델을 불러오는 중이야.\n잠깐만 기다려 줘."
 VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
@@ -128,7 +128,7 @@ class Pet(QObject):
         self.window.move_to_corner()
         self.window.show()
         self.tray.show()
-        self.bubble.say(GETTING_READY)
+        self._say_it_loads()
         self.brain.start()
         self._start_ears()
         self._start_voice()
@@ -147,9 +147,8 @@ class Pet(QObject):
         if not self._bubble_is_free():
             return
         done, total = (sum(amounts) for amounts in zip(*self._loading.values(), strict=True))
-        seconds = LOADING_PAUSE_SECONDS if self._greeted else None
         if done >= total:
-            self.bubble.say(GETTING_READY, seconds)
+            self._say_it_loads()
             return
         self._progress = f"모델을 내려받는 중이야. {100 * done / total:.0f}%\n{models.amount(done, total)}"
         # A screen reader reads every announcement to the end, so it gets far fewer than there are changes.
@@ -157,7 +156,13 @@ class Pet(QObject):
         tell = tenth != self._told_tenth and now - self._told_at > TELL_PROGRESS_SECONDS
         if tell:
             self._told_tenth, self._told_at = tenth, now
-        self.bubble.say(self._progress, seconds, aloud=not tell, done=done / total)
+        self.bubble.say(self._progress, self._loading_seconds(), aloud=not tell, done=done / total)
+
+    def _say_it_loads(self) -> None:
+        self.bubble.say(GETTING_READY, self._loading_seconds(), busy=True)
+
+    def _loading_seconds(self) -> float | None:
+        return LOADING_PAUSE_SECONDS if self._greeted else None
 
     def _bubble_is_free(self) -> bool:
         """Answers and problems must stay readable, so news only follows other news or an empty bubble."""
@@ -180,6 +185,8 @@ class Pet(QObject):
 
     def _tell_it_listens(self) -> None:
         if not self._ears_news_waits or self.settings.isVisible():  # It is told when the window closes.
+            return
+        if self.voice.running and not (self._voice_ready or self._voice_problem):  # Then when that is done.
             return
         self._ears_news_waits = False
         if not self._listening.isChecked() or not self._bubble_is_free():
@@ -218,7 +225,7 @@ class Pet(QObject):
             if self._greeted:
                 self.bubble.hide()
             else:
-                self.bubble.say(GETTING_READY)
+                self._say_it_loads()
         if self.state == "talking":
             self._show_only()
 
@@ -230,6 +237,8 @@ class Pet(QObject):
             return
         self._greeted = True
         if self.state != "idle":  # Already called while it was getting ready.
+            if self.bubble.text in (GETTING_READY, self._progress):
+                self.bubble.hide()
             return
         self._refresh()
         if not listening:
@@ -399,7 +408,9 @@ class Pet(QObject):
     def _on_voice(self, name: str, value: object) -> None:
         if name == "ready":
             self._voice_ready = True
-            if self._greeted and self.bubble.text == GETTING_READY:  # It was downloaded again.
+            self._tell_it_listens()
+            hears = self._ears_ready or not self._listening.isChecked()
+            if self._greeted and hears and self.bubble.text == GETTING_READY:
                 self.bubble.say(VOICE_IS_BACK, reading_seconds(VOICE_IS_BACK))
             self._say_hello()
         elif name == "started" and self.state == "talking" and self._unsaid == 1:
@@ -429,6 +440,7 @@ class Pet(QObject):
             elif self._greeted:
                 problem = f"목소리를 못 내게 됐어. 글로만 답할게. {value}"
                 self.bubble.say(problem, reading_seconds(problem))
+                self._ears_news_waits = False  # This matters more.
             self._say_hello()
 
     def _on_brain_locked_out(self, reason: str) -> None:
@@ -498,7 +510,8 @@ class Pet(QObject):
 
     def _on_settings_closed(self, name_problems: dict[str, str]) -> None:
         QTimer.singleShot(ECHO_MS, self._on_settings_gone)
-        if not self.voice.running or settings.chosen_voice() != self._clip:
+        loads = not self.voice.running or settings.chosen_voice() != self._clip
+        if loads:
             self._start_voice()
         renamed = settings.names() != self._names
         if renamed:
@@ -506,8 +519,9 @@ class Pet(QObject):
         if self._listening.isChecked() and (renamed or settings.language() != self._language):
             self.ears.stop()
             self._start_ears()
-            if self._bubble_is_free():
-                self.bubble.say(GETTING_READY, LOADING_PAUSE_SECONDS)
+            loads = True
+        if loads and self._listening.isChecked() and self._bubble_is_free():
+            self._say_it_loads()
         if name_problems:  # The window is gone, and the user may be calling the new name already.
             problem = " ".join(["이름을 바꾸지 못했어.", *name_problems.values()])
             if self.state == "idle":
@@ -536,7 +550,7 @@ class Pet(QObject):
         if self._listening.isChecked():
             self._start_ears()
             self._refresh()
-            self.bubble.say(GETTING_READY, LOADING_PAUSE_SECONDS)
+            self._say_it_loads()
         else:
             self._stop_listening()
             self.bubble.say("이제 안 들을게.", 3)

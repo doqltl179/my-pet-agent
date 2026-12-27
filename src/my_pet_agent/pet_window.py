@@ -358,6 +358,7 @@ class Bubble(DesktopWindow):
     MARGIN = 18
     TAIL = 12
     BAR = 10
+    BAR_SECONDS = 1.6  # From one end to the other while nobody knows how long it takes.
 
     def __init__(self, pet: PetWindow) -> None:
         super().__init__(ON_TOP | Qt.WindowType.WindowTransparentForInput)
@@ -365,6 +366,9 @@ class Bubble(DesktopWindow):
         self._pet = pet
         self._text = self._words = ""
         self._done = None
+        self._busy = False
+        self._clock = QTimer(self, interval=LIVELY_MS)
+        self._clock.timeout.connect(self.update)
         self._below = False
         scale = QApplication.font().pointSizeF() / 9  # 9 points is the usual size of Windows text.
         self._font = QFont()
@@ -379,10 +383,16 @@ class Bubble(DesktopWindow):
         return self._text
 
     def say(
-        self, text: str, seconds: float | None = None, aloud: bool = False, done: float | None = None
+        self,
+        text: str,
+        seconds: float | None = None,
+        aloud: bool = False,
+        done: float | None = None,
+        busy: bool = False,
     ) -> None:
-        """Show text until the next one, or for some seconds. `done` (0 to 1) adds a progress bar.
+        """Show text until the next one, or for some seconds.
 
+        `done` (0 to 1) adds a progress bar, and `busy` one that only tells that something goes on.
         `aloud` means a screen reader need not say it, for example because the pet does.
         """
         self._text = text
@@ -391,19 +401,32 @@ class Bubble(DesktopWindow):
         # Each of these fonts lacks letters of the other language.
         fonts = ["Malgun Gothic", "Yu Gothic UI"]
         self._font.setFamilies(fonts[::-1] if is_japanese(text) else fonts)
-        self._done = done
+        self._done, self._busy = done, busy
         self.setAccessibleName(text)
         self._hide.stop()
         if seconds is not None:
             self._hide.start(int(seconds * 1000))
         self._place()
         self.show()
+        if busy:
+            self._clock.start()
+        else:
+            self._clock.stop()
         self.update()
         if not aloud:
             announce(self, text)
 
+    def showEvent(self, event) -> None:  # Also when it comes back after "Show desktop".
+        super().showEvent(event)
+        if self._busy:
+            self._clock.start()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._clock.stop()
+
     def _bar_room(self) -> int:
-        return 0 if self._done is None else self.BAR + 6
+        return self.BAR + 6 if self._busy or self._done is not None else 0
 
     def _place(self) -> None:
         self.setFont(self._font)
@@ -446,15 +469,22 @@ class Bubble(DesktopWindow):
         painter.setFont(self._font)
         words = body.adjusted(self.MARGIN - 4, 2, 4 - self.MARGIN, -2 - self._bar_room())
         painter.drawText(words, int(WRAPPED), self._words)
-        if self._done is not None:
+        if self._bar_room():
             bar = QRectF(
                 body.left() + self.MARGIN, words.bottom() - 4, body.width() - 2 * self.MARGIN, self.BAR
             )
             painter.setPen(QPen(INK, 1.5))
             painter.drawRoundedRect(bar, self.BAR / 2, self.BAR / 2)
             painter.setBrush(INK)
-            painter.setClipRect(QRectF(bar.left(), bar.top(), bar.width() * self._done, bar.height()))
+            start, end = self._busy_part() if self._busy else (0, self._done)
+            full = bar.width()
+            painter.setClipRect(QRectF(bar.left() + start * full, bar.top(), (end - start) * full, self.BAR))
             painter.drawRoundedRect(bar, self.BAR / 2, self.BAR / 2)
+
+    def _busy_part(self) -> tuple[float, float]:
+        """Where the filled part of the bar begins and ends. It runs through the bar again and again."""
+        moved = 0.5 if wants_less_motion() else time.monotonic() / self.BAR_SECONDS % 1
+        return 1.3 * moved - 0.3, 1.3 * moved
 
 
 WRAPPED = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap

@@ -5,6 +5,7 @@ import sys
 import pytest
 
 from my_pet_agent import pet_window
+from my_pet_agent.pet_window import Bubble, PetWindow
 
 
 @pytest.mark.parametrize(("state", "running"), [(1, True), (0, False)])
@@ -42,3 +43,38 @@ while windows.IsIconic(handle) and time.monotonic() < end:
 if not windows.IsIconic(handle) and (pet.x(), pet.y()) == (-9000, -9000):
     print("back")
 """
+
+
+def bar_of(bubble):
+    """The dark part of the bar, as a start and an end between 0 and 1."""
+    picture = bubble.grab().toImage()
+    y = picture.height() - bubble.TAIL - bubble.MARGIN - 1
+    row = [picture.pixelColor(x, y).lightness() for x in range(bubble.MARGIN + 6, picture.width() - 24)]
+    dark = [x for x, light in enumerate(row) if light < 120]
+    return dark[0] / len(row), dark[-1] / len(row)
+
+
+def test_a_bar_moves_while_nobody_knows_how_long_it_takes(monkeypatch):
+    now = 0.4 * Bubble.BAR_SECONDS
+    monkeypatch.setattr(pet_window.time, "monotonic", lambda: now)
+    monkeypatch.setattr(pet_window, "wants_less_motion", lambda: False)
+    pet = PetWindow("모모")
+    pet.move(300, 400)  # With room for the bubble above it.
+    bubble = Bubble(pet)
+    bubble.say("모델을 불러오는 중이야.", busy=True)
+    start, _ = bar_of(bubble)
+    now = 0.7 * Bubble.BAR_SECONDS
+    assert bar_of(bubble)[0] > start + 0.2
+    assert bubble._clock.isActive()
+
+    monkeypatch.setattr(pet_window, "wants_less_motion", lambda: True)
+    still = bar_of(bubble)
+    now = 0.4 * Bubble.BAR_SECONDS
+    assert bar_of(bubble) == still
+
+    bubble.hide()
+    assert not bubble._clock.isActive()
+    bubble.show()
+    assert bubble._clock.isActive()
+    bubble.say("준비됐어!")
+    assert not bubble._clock.isActive()
