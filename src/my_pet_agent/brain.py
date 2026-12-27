@@ -171,7 +171,7 @@ class Wishes:
 
     memo: str = ""
     plan: Plan | None = None  # The reminders to change.
-    record: str = ""  # "on", "off", or why nothing may be changed: "unclear" or "looked_up".
+    record: str = ""  # "on", "off", or why not: "unclear", "unsure" or "looked_up".
     sleep: bool = False  # Right after the answer.
 
 
@@ -387,7 +387,7 @@ class Brain(QObject):
             return "looked_up"
         wish = switches[-1].strip().lower()
         if wish == "on" and self._read_others and not ABOUT_RECORDING.search(heard):
-            return "unclear"  # The same, or Claude only read it out.
+            return "unsure"  # The same, or Claude only read it out.
         return wish if wish in ("on", "off") else "unclear"
 
     def _on_broke(self, chat, reason: str) -> None:

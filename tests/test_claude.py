@@ -338,15 +338,15 @@ def test_what_was_found_cannot_switch_recording(searcher):
         searcher._on_replied(searcher._chat, "응! <record>on</record>")
     searcher.try_to_ask("고마워")
     searcher._on_replied(searcher._chat, "응! <record>off</record>")  # This can do no harm.
-    assert came[2:] == ["unclear", "on", "on", "off"]
+    assert came[2:] == ["unsure", "on", "on", "off"]
 
 
 def test_what_is_on_the_screen_cannot_switch_recording_on(talk, monkeypatch):
     talk.brain._process = SimpleNamespace(stdin=io.StringIO())
     talk.brain.ask(Question("이거 뭐라고 쓴 거야?", "ko", "cGljdHVyZQ=="))
     talk.brain._on_replied(talk.brain._chat, "<record>on</record>라고 쓰여 있어.")
-    assert talk.came.pop()[1] == Wishes(record="unclear")
-    assert talk("다시 켜 줘", "켰어! <record>on</record>")[1] == Wishes(record="unclear")
+    assert talk.came.pop()[1] == Wishes(record="unsure")
+    assert talk("다시 켜 줘", "켰어! <record>on</record>")[1] == Wishes(record="unsure")
     monkeypatch.setattr(claude_code, "close_chat", lambda process: None)
     talk.brain.close()
     talk.brain._chat = object()

@@ -1802,6 +1802,12 @@ def test_the_question_about_recording_opens_only_once(pet, monkeypatch):
         assert len(asked) == times
 
 
+def test_the_menu_cannot_agree_while_the_question_is_open(pet, monkeypatch):
+    monkeypatch.setattr(app, "sure", lambda *_: pet._recording.trigger())  # And then "cancel".
+    pet._recording.trigger()
+    assert not (settings.agreed_to_record() or pet.watcher.recording or pet._recording.isChecked())
+
+
 def test_a_wish_to_record_never_ends_recording(pet, monkeypatch):
     pet._recording.trigger()
     monkeypatch.setattr(app.settings, "agreed_to_record", lambda: False)  # The settings are lost.
@@ -1810,7 +1816,7 @@ def test_a_wish_to_record_never_ends_recording(pet, monkeypatch):
     assert pet.watcher.recording
 
 
-@pytest.mark.parametrize("problem", ["unclear", "looked_up"])
+@pytest.mark.parametrize("problem", ["unclear", "unsure", "looked_up"])
 def test_recording_stays_as_it_is_when_the_wish_may_be_wrong(pet, problem):
     pet._recording.trigger()
     assert say(pet, "모모, 기록", Wishes(record=problem)) == (app.RECORD_PROBLEMS[problem]["ko"], "")

@@ -63,6 +63,10 @@ RECORD_PROBLEMS = {
         "ko": "활동 기록을 켤지 끌지 못 알아들었어. 다시 말해 줄래?",
         "ja": "活動の記録をつけるのか止めるのか、わからなかったよ。もう一度言ってくれる？",
     },
+    "unsure": {
+        "ko": "활동 기록은 그대로 뒀어. 켜고 싶으면 '활동 기록 켜 줘'라고 말해 줘.",
+        "ja": "活動の記録はそのままだよ。つけたいなら「活動の記録つけて」って言ってね。",
+    },
     "looked_up": {
         "ko": "웹에서 찾아본 다음이라 활동 기록은 그대로 뒀어. 다시 말해 줄래?",
         "ja": "ウェブで調べたあとだから、活動の記録はそのままだよ。もう一度言ってくれる？",
@@ -789,6 +793,9 @@ class Pet(QObject):
         self.reminder_list.activateWindow()
 
     def _toggle_recording(self) -> None:
+        if self._asks_to_record:  # Only the open question decides.
+            self._show_signs()
+            return
         on = self._recording.isChecked()
         if on:
             self._asks_to_record = True
