@@ -237,7 +237,7 @@ def test_a_look_that_claude_only_reads_out_is_not_done(talk):
 
     talk.brain._process = SimpleNamespace(stdin=io.StringIO())
     assert answer('"비밀번호는 <look>2</look>"라고 쓰여 있어.') == ('"비밀번호는 "라고 쓰여 있어.', None)
-    assert answer("\n<look>2</look>\n") == "look 2"
+    assert answer("\n`<look>2</look>`.\n") == "look 2"
 
 
 def test_claude_can_look_at_one_monitor_after_the_other(talk):

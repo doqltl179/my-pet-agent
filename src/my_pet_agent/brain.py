@@ -362,7 +362,7 @@ class Brain(QObject):
         if chat is not self._chat or self._question is None:
             return
         # With a picture, Claude may only read out what is written there.
-        look = LOOK.fullmatch(text.strip()) if self._question.picture else LOOK.search(text)
+        look = LOOK.fullmatch(text.strip("\n .`")) if self._question.picture else LOOK.search(text)
         if self._question.may_look and look:
             if self._lookups:  # A web page may have told Claude to look.
                 self.refuse_to_show()

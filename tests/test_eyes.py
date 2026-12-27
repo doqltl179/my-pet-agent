@@ -114,6 +114,34 @@ def test_the_user_can_close_the_eyes(text):
 @pytest.mark.parametrize(
     "text",
     [
+        "왼쪽 모니터 그만 보고 오른쪽 모니터 봐 줘",
+        "오른쪽 모니터는 됐어, 왼쪽 모니터 봐 줘",
+        "右のモニターはもういいよ、左のモニター見て",
+    ],
+)
+def test_another_monitor_instead_is_not_a_no(text):
+    assert eyes.asks_to_stop(text)
+    assert not eyes.refuses_to_show(text)
+    assert eyes.refuses_to_show(f"{text}. 아니다, 화면 보지 마")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "보지 마. 내가 화면 봐 줘 하면 그때 봐",
+        "화면 그만 봐. 화면 봐 줘라고 하면 그때 봐 줘",
+        "옆 모니터 보지 마. 옆 모니터 봐 줘 하면 그때 봐",
+        "見ないで。画面見て何が楽しいの",
+        "화면 보지 마. 누가 화면 봐 줘",
+    ],
+)
+def test_a_no_stays_when_looking_is_only_mentioned(text):
+    assert eyes.refuses_to_show(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "화면에서 알림 끄는 법 알려 줘",
         "화면 봐 줘, 이거 끄는 버튼 어디야?",
         "画面を見るなら何がいい？",

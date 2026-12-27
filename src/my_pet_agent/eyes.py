@@ -70,7 +70,13 @@ STOP = re.compile(
 
 
 def refuses_to_show(text: str) -> bool:
-    return REFUSE.search(plain_letters(text)) is not None
+    said = plain_letters(text)
+    noes = list(REFUSE.finditer(said))
+    if not noes:
+        return False
+    # "왼쪽 모니터 그만 보고 오른쪽 모니터 봐 줘", but not "보지 마. 내가 화면 봐 줘 하면 그때 봐"
+    rest = said[noes[-1].end() :]
+    return not (WHICH.search(rest) and any(ask.end() == len(rest) for ask in LOOK.finditer(rest)))
 
 
 def asks_to_stop(text: str) -> bool:
