@@ -150,11 +150,21 @@ def test_without_a_voice_the_bubble_answers(pet):
     pet.brain.answered.emit("너 기다렸지!")
     pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
     assert pet.bubble.text == "너 기다렸지!"
-    assert pet._listen_again.remainingTime() > 3000  # Time to read it.
+    assert pet._listen_again.remainingTime() <= app.ECHO_MS
+    assert pet.bubble._hide.remainingTime() > app.TALK_ON_MS + 3000  # Time to read it.
     finish(pet._listen_again)
     pet.ears.heard.emit("그랬구나")
     pet.brain.answered.emit("응!")
     assert pet.bubble.text == "응!"
+
+
+def test_the_pet_does_not_hear_a_screen_reader(pet, monkeypatch):
+    monkeypatch.setattr(app.QAccessible, "isActive", lambda: True)
+    pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.brain.answered.emit("너 기다렸지!")
+    assert pet.ears.covered
+    assert pet._listen_again.remainingTime() > 3000
 
 
 def test_a_failed_answer_is_explained_and_can_be_retried(pet):
@@ -197,6 +207,14 @@ def test_the_pet_does_not_listen_to_voice_samples(pet):
     assert pet.window.accessibleDescription() == "듣지 않는 중"
 
 
+def test_opening_the_settings_ends_the_conversation(pet):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    pet.ears.speaking.emit()
+    pet._open_settings()
+    assert pet.state == "idle"
+    pet.settings.close()
+
+
 def test_getting_ready_does_not_interrupt_a_conversation(pet):
     pet._greeted = False
     pet.ears.heard.emit("모모야 뭐 해?")
@@ -210,3 +228,12 @@ def test_a_sign_in_problem_replaces_the_welcome(pet):
     pet.brain.failed.emit("로그인되어 있지 않아.")
     pet.voice.event.emit("ready", None)
     assert pet.bubble.text == "로그인되어 있지 않아."
+
+
+def test_an_old_sign_in_problem_is_forgotten_after_an_answer(pet):
+    pet._greeted = False
+    pet.brain.failed.emit("로그인되어 있지 않아.")
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    finish(pet._talk_on)
+    pet.voice.event.emit("ready", None)
+    assert "준비됐어" in pet.bubble.text

@@ -5,7 +5,7 @@ import sys
 import time
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAccessible, QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from my_pet_agent import settings
@@ -59,10 +59,10 @@ class Pet(QObject):
         self.ears.quiet.connect(self._on_quiet)
         self.ears.heard.connect(self._on_heard)
         self.ears.failed.connect(self._on_ears_failed)
-        self.brain.answered.connect(self._reply)
+        self.brain.answered.connect(self._on_answered)
         self.brain.failed.connect(self._on_brain_failed)
         self.voice.event.connect(self._on_voice)
-        self.settings.opened.connect(self._refresh)
+        self.settings.opened.connect(self._stop_conversation)
         self.settings.closed.connect(self._on_settings_closed)
         self.settings.graphics_needed.connect(self._stop_voice)
 
@@ -114,7 +114,7 @@ class Pet(QObject):
         self._voice_ready = False
         self.voice.stop()
         if self.state == "talking":
-            self._show_only(self._answer)
+            self._show_only()
 
     def _say_hello(self) -> None:
         if self._greeted or not self._ears_ready or not (self._voice_ready or self._voice_problem):
@@ -137,13 +137,15 @@ class Pet(QObject):
         self.state = state
         self._refresh()
 
+    def _may_listen(self) -> bool:
+        # Every voice sample says the pet's name, so it does not listen while samples can be played.
+        return self._listening.isChecked() and not self.settings.isVisible()
+
     def _refresh(self) -> None:
         """Match the microphone and the pet's face to the state, the menu and the settings window."""
-        # Every voice sample says the pet's name, so it does not listen while samples can be played.
-        listening = self._listening.isChecked() and not self.settings.isVisible()
         if self.state in ("thinking", "talking"):
             mood = self.state
-        elif not listening:
+        elif not self._may_listen():
             mood = "resting"
         elif self.state == "open":
             mood = "listening"
@@ -178,6 +180,10 @@ class Pet(QObject):
         self.bubble.say("…", aloud=True)
         self.brain.ask(text)
 
+    def _on_answered(self, text: str) -> None:
+        self._brain_problem = None
+        self._reply(text)
+
     def _reply(self, text: str) -> None:
         self._talk_on.stop()
         self._answer = text
@@ -185,19 +191,24 @@ class Pet(QObject):
         if self._voice_ready:
             self.voice.send(text)
         else:
-            self._show_only(text)
+            self._show_only()
 
-    def _show_only(self, text: str) -> None:
+    def _show_only(self) -> None:
         self.window.set_mouth(0)
-        self.bubble.say(text)
-        self._listen_again.start(int(reading_seconds(text) * 1000))
+        self._show_answer(aloud=False)
+        # A screen reader says the text aloud, and the pet must not answer that.
+        read_aloud = QAccessible.isActive()
+        self._listen_again.start(int(reading_seconds(self._answer) * 1000) if read_aloud else ECHO_MS)
+
+    def _show_answer(self, aloud: bool) -> None:
+        self.bubble.say(self._answer, reading_seconds(self._answer) + TALK_ON_MS / 1000, aloud)
 
     def _on_voice(self, name: str, value: object) -> None:
         if name == "ready":
             self._voice_ready = True
             self._say_hello()
         elif name == "started" and self.state == "talking":
-            self.bubble.say(self._answer, aloud=True)
+            self._show_answer(aloud=True)
         elif name == "level":
             self.window.set_mouth(value)
         elif name == "finished" and self.state == "talking":
@@ -206,7 +217,7 @@ class Pet(QObject):
             self._voice_ready = False
             self._voice_problem = str(value)
             if self.state == "talking":
-                self._show_only(self._answer)
+                self._show_only()
             elif self._greeted:
                 self.bubble.say(f"목소리를 못 내게 됐어. 글로만 답할게. {value}")
             self._say_hello()
@@ -218,7 +229,7 @@ class Pet(QObject):
 
     def _stay_open(self) -> None:
         self._forget.start()
-        if not self._listening.isChecked():
+        if not self._may_listen():
             self._rest()
             return
         self._open_until = time.monotonic() + TALK_ON_MS / 1000
@@ -229,8 +240,6 @@ class Pet(QObject):
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
         self._set_state("idle")
-        if self._answer and self.bubble.text == self._answer:
-            self.bubble.hide()
 
     # Menu and settings
 
@@ -259,6 +268,10 @@ class Pet(QObject):
 
     def _stop_listening(self) -> None:
         self.ears.stop()
+        self._stop_conversation()
+
+    def _stop_conversation(self) -> None:
+        """Stop waiting for more, but let an answer that is on its way finish."""
         if self.state == "open":
             self._rest()
         else:

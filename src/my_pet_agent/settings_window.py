@@ -132,8 +132,8 @@ class SettingsWindow(QWidget):
         self._making = self._description.toPlainText().strip()
         self.graphics_needed.emit()
         self._designer.start(design, self._making, settings.SAMPLE_LINE, str(self._draft))
-        self._tell(f"목소리를 만드는 중입니다. {ABOUT_MAKING}")
         self._refresh()
+        self._tell(f"목소리를 만드는 중입니다. {ABOUT_MAKING}")
 
     def _on_designed(self, name: str, value: object) -> None:
         if name == "done":
