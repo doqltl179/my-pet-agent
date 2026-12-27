@@ -1,5 +1,6 @@
 """The Claude Code the user signed in to. Requests use their subscription, never an API key."""
 
+import contextlib
 import json
 import os
 import shutil
@@ -38,7 +39,10 @@ def sign_in_problem() -> str | None:
 
 
 def open_chat(prompt: str) -> subprocess.Popen:
-    """Start a conversation that takes and gives one JSON message per line."""
+    """Start a conversation that takes and gives one JSON message per line.
+
+    Raises RuntimeError with a message for the user when there is no subscription to use.
+    """
     return subprocess.Popen(
         [
             *_command(prompt, "chat"),
@@ -58,6 +62,13 @@ def open_chat(prompt: str) -> subprocess.Popen:
     )
 
 
+def close_chat(chat: subprocess.Popen) -> None:
+    """End a conversation. Closing its input also ends a Claude Code that runs behind a .cmd launcher."""
+    with contextlib.suppress(OSError):
+        chat.stdin.close()
+    chat.kill()
+
+
 def ask_once(prompt: str, text: str) -> str:
     done = subprocess.run([*_command(prompt, "once"), "--output-format", "json"], input=text, **_quiet(60))
     try:
@@ -70,14 +81,22 @@ def ask_once(prompt: str, text: str) -> str:
 
 
 def _command(prompt: str, use: str) -> list[str]:
-    program = shutil.which("claude")
-    if program is None:
-        raise RuntimeError(MISSING)
+    if problem := sign_in_problem():  # Checked before every start, because another sign-in may be billed.
+        raise RuntimeError(problem)
     HOME.mkdir(parents=True, exist_ok=True)
     file: Path = HOME / f"prompt-{use}.txt"
     file.write_text(prompt, encoding="utf-8")
     return [
-        *(program, "-p", "--model", MODEL, "--effort", "low", "--system-prompt-file", str(file)),
+        *(
+            shutil.which("claude"),
+            "-p",
+            "--model",
+            MODEL,
+            "--effort",
+            "low",
+            "--system-prompt-file",
+            str(file),
+        ),
         *("--setting-sources", "", "--no-session-persistence"),
         *("--tools", "", "--strict-mcp-config", "--disable-slash-commands"),
     ]

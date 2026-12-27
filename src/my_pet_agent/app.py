@@ -2,16 +2,15 @@
 
 import signal
 import sys
-import threading
+import time
 
-from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, QPoint, Qt, QTimer
+from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from my_pet_agent import settings
 from my_pet_agent.brain import Brain
 from my_pet_agent.call import is_call, is_only_name
-from my_pet_agent.claude_code import sign_in_problem
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import Bubble, PetWindow
 from my_pet_agent.settings_window import SettingsWindow
@@ -32,8 +31,6 @@ def reading_seconds(text: str) -> float:
 
 
 class Pet(QObject):
-    _sign_in_checked = Signal(object)
-
     def __init__(self) -> None:
         super().__init__()
         self.state = "idle"  # idle: needs its name; open: listens to everything; then thinking and talking.
@@ -44,8 +41,9 @@ class Pet(QObject):
         self.voice = Worker()
         self.settings = SettingsWindow()
         self._ears_ready = self._voice_ready = self._greeted = False
-        self._voice_problem = self._sign_in_problem = self._clip = None
+        self._voice_problem = self._brain_problem = self._clip = None
         self._answer = ""
+        self._open_until = 0.0
 
         self._greet = QTimer(self, singleShot=True, interval=GREETING_WAIT_MS)
         self._greet.timeout.connect(lambda: self._reply(GREETING))
@@ -53,20 +51,20 @@ class Pet(QObject):
         self._talk_on.timeout.connect(self._rest)
         self._forget = QTimer(self, singleShot=True, interval=FORGET_MS)
         self._forget.timeout.connect(self.brain.start)
-        self._listen_again = QTimer(self, singleShot=True, interval=ECHO_MS)
+        self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
 
         self.ears.ready.connect(self._on_ears_ready)
         self.ears.speaking.connect(self._on_speaking)
+        self.ears.quiet.connect(self._on_quiet)
         self.ears.heard.connect(self._on_heard)
         self.ears.failed.connect(self._on_ears_failed)
         self.brain.answered.connect(self._reply)
         self.brain.failed.connect(self._on_brain_failed)
         self.voice.event.connect(self._on_voice)
-        self.settings.opened.connect(self._pause)
-        self.settings.closed.connect(self._resume)
+        self.settings.opened.connect(self._refresh)
+        self.settings.closed.connect(self._on_settings_closed)
         self.settings.graphics_needed.connect(self._stop_voice)
-        self._sign_in_checked.connect(self._on_sign_in_checked)
 
         self.menu = QMenu()
         self.menu.addAction("설정", self._open_settings)
@@ -79,13 +77,14 @@ class Pet(QObject):
         self.tray = QSystemTrayIcon(self._icon())
         self.tray.setToolTip(NAME)
         self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self._on_tray)
 
     def start(self) -> None:
         self.window.move_to_corner()
         self.window.show()
         self.tray.show()
         self.bubble.say("준비하는 중이야. 처음 켤 때는 모델을 내려받느라 오래 걸려.")
-        threading.Thread(target=lambda: self._sign_in_checked.emit(sign_in_problem()), daemon=True).start()
+        self.brain.start()
         self.ears.start()
         self._start_voice()
 
@@ -96,22 +95,14 @@ class Pet(QObject):
 
     # Getting ready
 
-    def _on_sign_in_checked(self, problem: str | None) -> None:
-        self._sign_in_problem = problem
-        if problem is None:
-            self.brain.start()
-        else:
-            self.bubble.say(problem)
-
     def _on_ears_ready(self) -> None:
         self._ears_ready = True
         self._say_hello()
 
     def _on_ears_failed(self, reason: str) -> None:
         self._listening.setChecked(False)
-        if self.state == "open":
-            self._rest()
-        self.bubble.say(f"{reason} 메뉴에서 '듣기'를 다시 켜 줘.")
+        self._stop_listening()
+        self.bubble.say(f"{reason} 확인한 뒤 나를 껐다가 다시 켜 줘.")
 
     def _start_voice(self) -> None:
         self._stop_voice()
@@ -123,15 +114,17 @@ class Pet(QObject):
         self._voice_ready = False
         self.voice.stop()
         if self.state == "talking":
-            self._listen_again.start()
+            self._show_only(self._answer)
 
     def _say_hello(self) -> None:
         if self._greeted or not self._ears_ready or not (self._voice_ready or self._voice_problem):
             return
         self._greeted = True
-        self._rest()
-        if self._sign_in_problem:
-            self.bubble.say(self._sign_in_problem)
+        if self.state != "idle":  # Already called while it was getting ready.
+            return
+        self._refresh()
+        if self._brain_problem:
+            self.bubble.say(self._brain_problem)
             return
         hello = f"준비됐어! '{NAME}야' 하고 불러 줘."
         if self._voice_problem:
@@ -140,10 +133,36 @@ class Pet(QObject):
 
     # Conversation
 
+    def _set_state(self, state: str) -> None:
+        self.state = state
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """Match the microphone and the pet's face to the state, the menu and the settings window."""
+        # Every voice sample says the pet's name, so it does not listen while samples can be played.
+        listening = self._listening.isChecked() and not self.settings.isVisible()
+        if self.state in ("thinking", "talking"):
+            mood = self.state
+        elif not listening:
+            mood = "resting"
+        elif self.state == "open":
+            mood = "listening"
+        else:
+            mood = "idle" if self._greeted else "sleeping"
+        self.window.set_mood(mood)
+        if mood in ("thinking", "talking", "resting"):
+            self.ears.cover()
+        else:
+            self.ears.uncover()
+
     def _on_speaking(self) -> None:
         self._greet.stop()
         if self.state == "open":
             self._talk_on.start(SENTENCE_MS)
+
+    def _on_quiet(self) -> None:
+        if self.state == "open":
+            self._talk_on.start(max(0, int((self._open_until - time.monotonic()) * 1000)))
 
     def _on_heard(self, text: str) -> None:
         if self.state not in ("idle", "open") or (self.state == "idle" and not is_call(text, NAME)):
@@ -152,40 +171,37 @@ class Pet(QObject):
             self._stay_open()
             self._greet.start()
             return
-        self.state = "thinking"
         self._greet.stop()
         self._talk_on.stop()
         self._forget.stop()
-        self.ears.cover()
-        self.window.set_mood("thinking")
-        self.bubble.say("…")
+        self._set_state("thinking")
+        self.bubble.say("…", aloud=True)
         self.brain.ask(text)
 
     def _reply(self, text: str) -> None:
-        self.state = "talking"
         self._talk_on.stop()
         self._answer = text
-        self.ears.cover()
+        self._set_state("talking")
         if self._voice_ready:
             self.voice.send(text)
         else:
             self._show_only(text)
 
     def _show_only(self, text: str) -> None:
+        self.window.set_mouth(0)
         self.bubble.say(text)
-        self._listen_again.start()
+        self._listen_again.start(int(reading_seconds(text) * 1000))
 
     def _on_voice(self, name: str, value: object) -> None:
         if name == "ready":
             self._voice_ready = True
             self._say_hello()
         elif name == "started" and self.state == "talking":
-            self.window.set_mood("talking")
-            self.bubble.say(self._answer)
+            self.bubble.say(self._answer, aloud=True)
         elif name == "level":
             self.window.set_mouth(value)
         elif name == "finished" and self.state == "talking":
-            self._listen_again.start()
+            self._listen_again.start(ECHO_MS)
         elif name == "failed":
             self._voice_ready = False
             self._voice_problem = str(value)
@@ -196,56 +212,57 @@ class Pet(QObject):
             self._say_hello()
 
     def _on_brain_failed(self, reason: str) -> None:
+        self._brain_problem = reason
         self._rest()
-        self.bubble.say(reason, reading_seconds(reason))
+        self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 
     def _stay_open(self) -> None:
         self._forget.start()
         if not self._listening.isChecked():
             self._rest()
             return
-        self.state = "open"
-        if not self.settings.isVisible():
-            self.ears.uncover()
-        self.window.set_mood("listening")
+        self._open_until = time.monotonic() + TALK_ON_MS / 1000
         self._talk_on.start(TALK_ON_MS)
+        self._set_state("open")
 
     def _rest(self) -> None:
-        self.state = "idle"
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
-        if not self.settings.isVisible():
-            self.ears.uncover()
-        self.window.set_mood("idle" if self._greeted else "sleeping")
+        self._set_state("idle")
         if self._answer and self.bubble.text == self._answer:
             self.bubble.hide()
 
     # Menu and settings
+
+    def _on_tray(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.menu.popup(QCursor.pos())
 
     def _open_settings(self) -> None:
         self.settings.show()
         self.settings.raise_()
         self.settings.activateWindow()
 
-    def _pause(self) -> None:
-        """Stop listening while voices are previewed, because every sample says the pet's name."""
-        self.ears.cover()
-
-    def _resume(self) -> None:
-        if self.state in ("idle", "open"):
-            QTimer.singleShot(ECHO_MS, self.ears.uncover)
+    def _on_settings_closed(self) -> None:
+        QTimer.singleShot(ECHO_MS, self._refresh)
         if not self.voice.running or settings.chosen_voice() != self._clip:
             self._start_voice()
 
     def _toggle_listening(self) -> None:
         if self._listening.isChecked():
             self.ears.start()
+            self._refresh()
             self.bubble.say("이제 다시 들을게.", 3)
         else:
-            self.ears.stop()
-            if self.state == "open":
-                self._rest()
+            self._stop_listening()
             self.bubble.say("이제 안 들을게.", 3)
+
+    def _stop_listening(self) -> None:
+        self.ears.stop()
+        if self.state == "open":
+            self._rest()
+        else:
+            self._refresh()
 
     def _icon(self) -> QIcon:
         picture = QPixmap(self.window.size())

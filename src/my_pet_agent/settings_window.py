@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from my_pet_agent import settings
+from my_pet_agent.pet_window import announce
 from my_pet_agent.voice import design
 from my_pet_agent.worker import Worker
 
@@ -100,7 +101,7 @@ class SettingsWindow(QWidget):
         sounddevice.stop()
         if self._designer.running:
             self._designer.stop()
-            self._status.setText("만들기를 그만두었습니다.")
+            self._tell("만들기를 그만두었습니다.")
         self._refresh()
         self.closed.emit()
         super().closeEvent(event)
@@ -112,35 +113,37 @@ class SettingsWindow(QWidget):
         self._listen_draft.setEnabled(drafted)
         self._save.setEnabled(drafted and bool(self._name.text().strip()))
 
+    def _tell(self, text: str) -> None:
+        self._status.setText(text)
+        announce(self, text)
+
     def _play(self, wav: Path) -> None:
         try:
             sounddevice.play(*soundfile.read(wav, dtype="float32"))
         except Exception as error:
-            self._status.setText(f"소리를 낼 수 없습니다. {error}")
+            self._tell(f"소리를 낼 수 없습니다. {error}")
 
     def _apply_choice(self) -> None:
         settings.choose_voice(self._voices.currentText())
-        self._status.setText(
-            f"'{self._voices.currentText()}' 목소리로 바꿨습니다. 창을 닫으면 새 목소리로 말합니다."
-        )
+        self._tell(f"'{self._voices.currentText()}' 목소리로 바꿨습니다. 창을 닫으면 새 목소리로 말합니다.")
 
     def _start_making(self) -> None:
         self._described = ""
         self._making = self._description.toPlainText().strip()
         self.graphics_needed.emit()
         self._designer.start(design, self._making, settings.SAMPLE_LINE, str(self._draft))
-        self._status.setText(f"목소리를 만드는 중입니다. {ABOUT_MAKING}")
+        self._tell(f"목소리를 만드는 중입니다. {ABOUT_MAKING}")
         self._refresh()
 
     def _on_designed(self, name: str, value: object) -> None:
         if name == "done":
             self._described = self._making
-            self._status.setText(
+            self._tell(
                 "다 만들었습니다. 마음에 들면 이름을 적고 저장하세요. 다시 만들면 매번 조금씩 달라집니다."
             )
             self._play(self._draft)
         else:
-            self._status.setText(f"목소리를 만들지 못했습니다. {value}")
+            self._tell(f"목소리를 만들지 못했습니다. {value}")
         self._refresh()
 
     def _save_draft(self) -> None:
@@ -148,7 +151,7 @@ class SettingsWindow(QWidget):
         try:
             settings.save_voice(name, self._draft, self._described)
         except (ValueError, OSError) as error:
-            self._status.setText(str(error))
+            self._tell(str(error))
             return
         self._voices.addItem(name)
         self._voices.setCurrentText(name)

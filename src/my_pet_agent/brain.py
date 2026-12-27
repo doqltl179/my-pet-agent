@@ -28,76 +28,100 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
 class Brain(QObject):
     answered = Signal(str)
     failed = Signal(str)
+    _opened = Signal(object, object)
+    _refused = Signal(object, str)
     _replied = Signal(object, str)
     _broke = Signal(object, str)
 
     def __init__(self, name: str) -> None:
         super().__init__()
-        self._name = name
+        self._prompt = PROMPT.format(name=name)
+        self._chat = None  # Marks the current conversation; events of earlier ones are ignored.
         self._process = None
-        self._waiting = False
+        self._question = None
         self._too_long = QTimer(self, singleShot=True, interval=ANSWER_TIMEOUT_MS)
         self._too_long.timeout.connect(
-            lambda: self._on_broke(self._process, "대답이 너무 오래 걸려. 다시 불러 줄래?")
+            lambda: self._on_broke(self._chat, "대답이 너무 오래 걸려. 다시 불러 줄래?")
         )
+        self._opened.connect(self._on_opened)
+        self._refused.connect(self._on_refused)
         self._replied.connect(self._on_replied)
         self._broke.connect(self._on_broke)
 
     def start(self) -> None:
         """Open a new conversation ahead of time, so that the first answer is quick too."""
         self.close()
-        self._process = claude_code.open_chat(PROMPT.format(name=self._name))
-        threading.Thread(target=self._read, args=(self._process,), daemon=True).start()
+        self._chat = object()
+        threading.Thread(target=self._talk, args=(self._chat,), daemon=True).start()
 
     def ask(self, text: str) -> None:
+        if self._chat is None:
+            self.start()
         now = datetime.now()
         day = "월화수목금토일"[now.weekday()]
         content = f"[{now:%Y-%m-%d} {day}요일 {now:%H:%M}] {text}"
         message = {"type": "user", "message": {"role": "user", "content": content}}
-        try:
-            if self._process is None:
-                self.start()
-            self._waiting = True
-            self._too_long.start()
-            self._process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
-            self._process.stdin.flush()
-        except RuntimeError as error:
-            self.failed.emit(str(error))
-        except OSError:
-            self._on_broke(self._process, CUT_OFF)
+        self._question = json.dumps(message, ensure_ascii=False) + "\n"
+        self._too_long.start()
+        if self._process is not None:
+            self._send()
 
     def close(self) -> None:
         self._too_long.stop()
-        self._waiting = False
-        process, self._process = self._process, None
-        if process is not None:
-            process.kill()
+        if self._process is not None:
+            claude_code.close_chat(self._process)
+        self._chat = self._process = self._question = None
 
-    def _read(self, process) -> None:
+    def _talk(self, chat) -> None:
+        try:
+            process = claude_code.open_chat(self._prompt)
+        except (RuntimeError, OSError) as error:
+            self._refused.emit(chat, str(error))
+            return
+        self._opened.emit(chat, process)
         for line in process.stdout:
             try:
                 event = json.loads(line)
             except ValueError:
                 continue
             if event.get("type") == "system" and event.get("apiKeySource", "none") != "none":
-                self._broke.emit(process, "구독이 아닌 API 키로 연결돼서 멈췄어.")
+                self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
             elif event.get("type") == "result" and event.get("is_error"):
-                self._broke.emit(process, f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip())
+                self._broke.emit(chat, f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip())
             elif event.get("type") == "result":
-                self._replied.emit(process, speakable(event.get("result") or ""))
-        self._broke.emit(process, CUT_OFF)
+                self._replied.emit(chat, speakable(event.get("result") or ""))
+        self._broke.emit(chat, CUT_OFF)
 
-    def _on_replied(self, process, text: str) -> None:
-        if process is not self._process:
-            return
-        self._too_long.stop()
-        self._waiting = False
-        self.answered.emit(text or "음, 뭐라고 해야 할지 모르겠어.")
+    def _send(self) -> None:
+        try:
+            self._process.stdin.write(self._question)
+            self._process.stdin.flush()
+        except OSError:
+            self._on_broke(self._chat, CUT_OFF)
 
-    def _on_broke(self, process, reason: str) -> None:
-        if process is not self._process:
+    def _on_opened(self, chat, process) -> None:
+        if chat is not self._chat:
+            claude_code.close_chat(process)
             return
-        asked = self._waiting
+        self._process = process
+        if self._question is not None:
+            self._send()
+
+    def _on_refused(self, chat, reason: str) -> None:
+        if chat is self._chat:
+            self.close()
+            self.failed.emit(reason)
+
+    def _on_replied(self, chat, text: str) -> None:
+        if chat is self._chat:
+            self._too_long.stop()
+            self._question = None
+            self.answered.emit(text or "음, 뭐라고 해야 할지 모르겠어.")
+
+    def _on_broke(self, chat, reason: str) -> None:
+        if chat is not self._chat:
+            return
+        asked = self._question is not None
         self.close()
         if asked:
             self.failed.emit(reason)
@@ -105,6 +129,6 @@ class Brain(QObject):
 
 def speakable(text: str) -> str:
     """Remove what cannot be read aloud: acted-out *gestures*, emoji and markup."""
-    text = re.sub(r"\*[^*\n]+\*", " ", text)
+    text = re.sub(r"\*[^*\n]+\*", " ", text.replace("**", ""))
     text = re.sub(r"[^\w\s.,!?~…'\"%:()·-]", " ", text)
     return re.sub(r"\s+", " ", text).strip()

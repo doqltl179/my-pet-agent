@@ -8,7 +8,7 @@ from my_pet_agent import app, settings
 
 
 class FakeEars(QObject):
-    ready, speaking, heard, failed = Signal(), Signal(), Signal(str), Signal(str)
+    ready, speaking, quiet, heard, failed = Signal(), Signal(), Signal(), Signal(str), Signal(str)
 
     def __init__(self, name):
         super().__init__()
@@ -70,7 +70,6 @@ def pet(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "Ears", FakeEars)
     monkeypatch.setattr(app, "Brain", FakeBrain)
     monkeypatch.setattr(app, "Worker", FakeWorker)
-    monkeypatch.setattr(app, "sign_in_problem", lambda: None)
     pet = app.Pet()
     pet.start()
     pet.ears.ready.emit()
@@ -119,6 +118,18 @@ def test_the_name_is_needed_again_later(pet):
     assert len(pet.brain.asked) == 1
 
 
+def test_noise_after_an_answer_does_not_keep_the_pet_listening(pet):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    pet.ears.speaking.emit()
+    assert pet._talk_on.remainingTime() > app.TALK_ON_MS
+    pet.ears.quiet.emit()
+    assert pet._talk_on.remainingTime() <= app.TALK_ON_MS
+    pet._open_until = 0
+    pet.ears.speaking.emit()
+    pet.ears.quiet.emit()
+    assert pet._talk_on.remainingTime() == 0
+
+
 def test_only_the_name_gets_a_greeting(pet):
     pet.ears.heard.emit("모모야")
     finish(pet._greet)
@@ -139,6 +150,7 @@ def test_without_a_voice_the_bubble_answers(pet):
     pet.brain.answered.emit("너 기다렸지!")
     pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
     assert pet.bubble.text == "너 기다렸지!"
+    assert pet._listen_again.remainingTime() > 3000  # Time to read it.
     finish(pet._listen_again)
     pet.ears.heard.emit("그랬구나")
     pet.brain.answered.emit("응!")
@@ -181,3 +193,20 @@ def test_the_pet_does_not_listen_to_voice_samples(pet):
     finish(pet._listen_again)
     assert pet.ears.covered
     pet.settings.close()
+    assert pet.ears.covered
+    assert pet.window.accessibleDescription() == "듣지 않는 중"
+
+
+def test_getting_ready_does_not_interrupt_a_conversation(pet):
+    pet._greeted = False
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.voice.event.emit("ready", None)
+    assert pet.state == "thinking"
+    assert pet.ears.covered
+
+
+def test_a_sign_in_problem_replaces_the_welcome(pet):
+    pet._greeted = False
+    pet.brain.failed.emit("로그인되어 있지 않아.")
+    pet.voice.event.emit("ready", None)
+    assert pet.bubble.text == "로그인되어 있지 않아."

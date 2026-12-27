@@ -5,8 +5,18 @@ import random
 import time
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleAnnouncementEvent,
+    QColor,
+    QFont,
+    QGuiApplication,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import QApplication, QWidget
 
 ON_TOP = (
     Qt.WindowType.FramelessWindowHint
@@ -22,6 +32,17 @@ EAR = QColor("#ffc9c2")
 
 CALM_MS = 100  # Breathing and blinking only: the pet is on screen all day.
 LIVELY_MS = 33
+
+
+def announce(widget: QWidget, text: str) -> None:
+    """Have a screen reader say text that appears without getting the focus."""
+    QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
+
+
+def wants_less_motion() -> bool:
+    hints = QGuiApplication.styleHints()
+    accessibility = hints.accessibility()  # Deleted together with `hints`, so both need a name.
+    return accessibility.motionPreference() == Qt.MotionPreference.ReducedMotion
 
 
 class PetWindow(QWidget):
@@ -43,10 +64,10 @@ class PetWindow(QWidget):
         self._clock.start()
 
     def set_mood(self, mood: str) -> None:
-        """One of sleeping, idle, listening, thinking, talking."""
+        """One of sleeping, resting, idle, listening, thinking, talking."""
         self._mood = mood
         self._mouth = 0.0
-        self._clock.setInterval(CALM_MS if mood in ("sleeping", "idle") else LIVELY_MS)
+        self._clock.setInterval(LIVELY_MS if mood in LIVELY else CALM_MS)
         self.setAccessibleDescription(MOOD_NAMES[mood])
         self.update()
 
@@ -80,8 +101,8 @@ class PetWindow(QWidget):
 
     def paintEvent(self, _event) -> None:
         now = time.monotonic()
-        lively = self._mood in ("listening", "thinking", "talking")
-        breath = math.sin(now * (3.2 if lively else 1.6))
+        still = wants_less_motion()
+        breath = 0 if still else math.sin(now * (3.2 if self._mood in LIVELY else 1.6))
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.translate(95, 104)
@@ -91,12 +112,12 @@ class PetWindow(QWidget):
         painter.translate(0, 62)
         painter.scale(1 - breath * 0.012, 1 + breath * 0.018)
         painter.translate(0, -62)
-        self._paint_ears(painter, now)
+        self._paint_ears(painter, 0 if still else now)
         self._paint_body(painter)
-        self._paint_face(painter, now)
+        self._paint_face(painter, 0 if still else now)
 
     def _paint_ears(self, painter: QPainter, now: float) -> None:
-        lift = {"sleeping": 26, "idle": 8, "thinking": 4}.get(self._mood, -6)
+        lift = {"sleeping": 26, "resting": 26, "idle": 8, "thinking": 4}.get(self._mood, -6)
         twitch = math.sin(now * 9) * 2 if self._mood == "listening" else 0
         for side in (-1, 1):
             painter.save()
@@ -142,7 +163,7 @@ class PetWindow(QWidget):
         for side in (-1, 1):
             painter.drawEllipse(QPointF(side * 37, 17), 9, 5.5)
         line = QPen(INK, 2.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        shut = self._mood == "sleeping" or now > self._blink_at
+        shut = self._mood in ("sleeping", "resting") or now > self._blink_at
         look = QPointF(2.5, -4) if self._mood == "thinking" else QPointF(0, 0)
         for side in (-1, 1):
             eye = QPointF(side * 22, 2)
@@ -171,8 +192,10 @@ class PetWindow(QWidget):
             painter.drawArc(QRectF(0, 12, 9, 8), 180 * 16, 170 * 16)
 
 
+LIVELY = ("listening", "thinking", "talking")
 MOOD_NAMES = {
     "sleeping": "준비 중",
+    "resting": "듣지 않는 중",
     "idle": "부르기를 기다리는 중",
     "listening": "듣는 중",
     "thinking": "생각하는 중",
@@ -183,7 +206,6 @@ MOOD_NAMES = {
 class Bubble(QWidget):
     """Text above the pet. It keeps to the screen, so it moves below when there is no room above."""
 
-    WIDTH = 300
     MARGIN = 18
     TAIL = 12
 
@@ -194,7 +216,10 @@ class Bubble(QWidget):
         self._pet = pet
         self._text = ""
         self._below = False
-        self._font = QFont("Malgun Gothic", 11)
+        scale = QApplication.font().pointSizeF() / 9  # 9 points is the usual size of Windows text.
+        self._font = QFont("Malgun Gothic")
+        self._font.setPointSizeF(11 * scale)
+        self._room = int(264 * scale)
         self._hide = QTimer(self, singleShot=True)
         self._hide.timeout.connect(self.hide)
         pet.moved.connect(self._place)
@@ -203,8 +228,8 @@ class Bubble(QWidget):
     def text(self) -> str:
         return self._text
 
-    def say(self, text: str, seconds: float | None = None) -> None:
-        """Show text until the next one, or for some seconds."""
+    def say(self, text: str, seconds: float | None = None, aloud: bool = False) -> None:
+        """Show text until the next one, or for some seconds. `aloud` means the pet says it by voice."""
         self._text = text
         self.setAccessibleName(text)
         self._hide.stop()
@@ -213,11 +238,12 @@ class Bubble(QWidget):
         self._place()
         self.show()
         self.update()
+        if not aloud:
+            announce(self, text)
 
     def _place(self) -> None:
         self.setFont(self._font)
-        room = self.WIDTH - 2 * self.MARGIN
-        box = self.fontMetrics().boundingRect(0, 0, room, 2000, int(WRAPPED), self._text)
+        box = self.fontMetrics().boundingRect(0, 0, self._room, 2000, int(WRAPPED), self._text)
         width = max(90, box.width() + 2 * self.MARGIN + 4)
         height = box.height() + 2 * (self.MARGIN - 6) + self.TAIL
         pet = self._pet.geometry()

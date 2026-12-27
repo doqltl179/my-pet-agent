@@ -45,7 +45,8 @@ class Listener:
             hotwords_file=str(names),
             hotwords_score=NAME_BOOST,
             modeling_unit="bpe",
-            bpe_vocab=str(pieces),
+            # This one path is opened with the system code page; a wrong encoding would end the whole app.
+            bpe_vocab=str(pieces).encode("mbcs"),
         )
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = str(models.fetch_speech_detector())
@@ -85,6 +86,7 @@ class Listener:
 class Ears(QObject):
     ready = Signal()
     speaking = Signal()
+    quiet = Signal()  # The sound that began with `speaking` had no words in it.
     heard = Signal(str)
     failed = Signal(str)
 
@@ -110,8 +112,10 @@ class Ears(QObject):
 
     def _run(self, stopped: threading.Event) -> None:
         blocks: queue.Queue = queue.Queue()
+        problem = "음성 인식 모델을 준비하지 못했습니다."
         try:
             listener = Listener(self._name)
+            problem = "마이크로 들을 수 없습니다."
             with sounddevice.InputStream(
                 samplerate=RATE,
                 channels=1,
@@ -122,10 +126,12 @@ class Ears(QObject):
                 self.ready.emit()
                 self._listen(listener, blocks, stopped)
         except queue.Empty:
-            self.failed.emit("마이크 소리가 끊겼습니다.")
+            if not stopped.is_set():
+                self.failed.emit("마이크 소리가 끊겼습니다.")
         except Exception as error:
             traceback.print_exc()
-            self.failed.emit(f"마이크로 들을 수 없습니다. {error}")
+            if not stopped.is_set():
+                self.failed.emit(f"{problem} {error}")
 
     def _listen(self, listener: Listener, blocks: queue.Queue, stopped: threading.Event) -> None:
         was_speaking = False
@@ -139,6 +145,8 @@ class Ears(QObject):
             speaking = listener.someone_is_speaking()
             if speaking and not was_speaking:
                 self.speaking.emit()
+            if was_speaking and not speaking and not sentences:
+                self.quiet.emit()
             was_speaking = speaking
             for sentence in sentences:
                 self.heard.emit(sentence)
