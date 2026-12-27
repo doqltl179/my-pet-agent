@@ -307,6 +307,17 @@ def test_what_was_found_cannot_make_the_pet_look(searcher):
     assert searcher.use(query="또 검색")["message"] == ENOUGH
 
 
+def test_what_was_found_cannot_remove_reminders(searcher):
+    plans = []
+    searcher.arranged.connect(lambda _, plan, __: plans.append(plan))
+    remind = '<remind>{"when": "+10m", "about": "약"}</remind>'
+    for raw in ("비 와! <unremind>1,2</unremind>", f"응! {remind}"):  # "Remind me the day before it ends."
+        searcher.try_to_ask("내일 비 와?")
+        searcher.use(query="내일 날씨")
+        searcher._on_replied(searcher._chat, raw)
+    assert [plan.problem for plan in plans] == ["looked_up", ""]
+
+
 def test_a_search_gets_more_time_but_only_once(searcher):
     searcher.try_to_ask("이거 조사해 줘")
     assert searcher._too_long.interval() == brain_module.ANSWER_TIMEOUT_MS
@@ -383,7 +394,7 @@ def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
     talk("지워 줘", "<unremind>3</unremind>")
     (answer, plan, memo), (done, removal, none) = came
     assert (answer, memo, plan.add[0].about, plan.problem) == ("응!", "약", "약 먹기", "")
-    assert (done, removal.remove, none) == (REMINDER_DONE["ko"], {3}, "")
+    assert (done, removal.remove, removal.problem, none) == (REMINDER_DONE["ko"], {3}, "", "")
 
 
 def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
@@ -404,6 +415,10 @@ def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
     assert told("1번 약") == "] 안녕"
     monkeypatch.setattr(claude_code, "close_chat", lambda process: None)
     brain.close()  # The next conversation knows nothing yet.
+    assert told("1번 약") == f", {REMINDERS}: 1번 약] 안녕"
+    brain._on_replied(
+        brain._chat, "지웠어! <unremind>9</unremind>"
+    )  # It thinks so, but there is no such number.
     assert told("1번 약") == f", {REMINDERS}: 1번 약] 안녕"
     brain._too_long.stop()
 

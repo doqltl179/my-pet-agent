@@ -1235,9 +1235,9 @@ def test_a_reminder_is_changed_and_a_memo_kept_in_one_answer(pet, tmp_path):
     assert len(list((tmp_path / "memos").iterdir())) == 1
 
 
-@pytest.mark.parametrize("problem", ["past", "unclear", "unknown", "unsaved"])
+@pytest.mark.parametrize("problem", ["past", "unclear", "looked_up", "unknown", "unsaved"])
 def test_the_pet_never_promises_a_reminder_it_did_not_set(pet, problem, monkeypatch):
-    plan = Plan(add=[reminder()], problem=problem if problem in ("past", "unclear") else "")
+    plan = Plan(add=[reminder()], problem="" if problem in ("unknown", "unsaved") else problem)
     if problem == "unknown":
         plan.remove = {9}
     if problem == "unsaved":
@@ -1272,26 +1272,78 @@ def test_the_pet_speaks_up_when_it_is_time(pet, notes):
     assert 59_000 < pet.bubble._hide.remainingTime() <= 60_000  # The user may be away for a moment.
     finish(pet._listen_again)
     pet.ears.heard.emit("십 분 뒤에 다시 알려 줘", "ko")  # Without the name.
+    pet.brain.failed.emit("다시 말해 줄래?")
+    finish(pet._listen_again)
+    pet.ears.heard.emit("십 분 뒤에 다시 알려 줘", "ko")
     pet.brain.answered.emit("응!")
     pet.voice.event.emit("started", None)
     pet.voice.event.emit("finished", None)
     assert pet.bubble._hide.remainingTime() <= 8000
     finish(pet._listen_again)
     pet.ears.heard.emit("고마워", "ko")
-    assert pet.brain.reminders == [("없음", "약 먹기"), ("없음", "")]
+    assert pet.brain.reminders == [("없음", "약 먹기")] * 2 + [("없음", "")]
 
 
-def test_a_reminder_is_not_just_told_any_more_in_a_new_conversation(pet, notes):
+def test_a_reminder_is_not_just_told_any_more_after_a_while(pet, notes):
     set_reminder(pet, minutes=0)
     pet._look_for_reminders()
     pet.voice.event.emit("finished", None)
     finish(pet._listen_again)
     finish(pet._talk_on)
+    finish(pet._forget_reminded)
+    pet.ears.heard.emit("모모, 안녕", "ko")
+    assert pet.brain.reminders == [("없음", "")]
+
+
+@pytest.mark.parametrize("what", ["noted", "arranged"])
+def test_a_reminder_is_told_to_claude_only_once(pet, notes, what):
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    for _ in range(2):
+        pet.voice.event.emit("finished", None)
+        finish(pet._listen_again)
+        pet.ears.heard.emit("다시 알려 줘", "ko")
+        if what == "noted":
+            pet.brain.noted.emit("응!", "약")
+        else:
+            pet.brain.arranged.emit("응!", Plan(problem="unclear"), "")
+    assert pet.brain.reminders == [("없음", "약 먹기"), ("없음", "")]
+
+
+def test_a_reminder_does_not_keep_an_old_conversation(pet, notes):
+    def remind():
+        set_reminder(pet, minutes=0)
+        pet._look_for_reminders()
+        pet.voice.event.emit("finished", None)
+        finish(pet._listen_again)
+        assert pet.state == "open"
+
+    remind()
+    assert not pet._forget.isActive()  # There is no conversation, so the pet may still speak first.
+    pet.ears.heard.emit("뭐 해?", "ko")
+    pet.brain.answered.emit("놀아!")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet._forget.isActive()
+    pet._forget.start(60_000)
+    remind()
+    assert pet._forget.remainingTime() <= 60_000
     started = pet.brain.started
     finish(pet._forget)
     assert pet.brain.started == started + 1
-    pet.ears.heard.emit("모모, 안녕", "ko")
-    assert pet.brain.reminders == [("없음", "")]
+
+
+def test_after_a_reminder_the_time_to_forget_starts_again_with_the_next_talk(pet, notes):
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    finish(pet._talk_on)
+    pet._on_moment(CAME_BACK)
+    pet.brain.answered.emit("왔어?")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet._forget.isActive()
 
 
 def test_a_reminder_does_not_interrupt(pet, notes):
@@ -1352,15 +1404,38 @@ def test_what_was_missed_is_told_late(pet, notes):
     assert pet.voice.said[-1] == "遅くなったけど、お知らせだよ。 薬の時間だよ！"
 
 
-def test_a_reminder_does_not_talk_over_a_screen_reader(pet, notes, monkeypatch):
+def test_a_reminder_is_told_aloud_beside_a_screen_reader(pet, notes, monkeypatch):
     monkeypatch.setattr(app, "screen_reader_running", lambda: True)
-    due = set_reminder(pet, minutes=0)
+    set_reminder(pet, minutes=0)
     pet._look_for_reminders()
-    assert pet.voice.said == []
-    assert pet.bubble.text == f"약 먹자!\n\n알림: 약 먹기 — {describe(due)}"
+    assert pet.voice.said == ["약 먹자!"]  # It may not read the bubble while another program is in use.
+
+
+def test_a_reminder_waits_until_the_pet_can_hear_the_answer(new_pet):
+    set_reminder(new_pet, minutes=0)
+    new_pet.voice.event.emit("ready", None)
+    new_pet._look_for_reminders()
+    assert new_pet.voice.said == []
+    new_pet.ears.ready.emit()
+    new_pet._look_for_reminders()
+    assert new_pet.voice.said == ["약 먹자!"]
+
+
+@pytest.mark.parametrize("without", ["voice", "ears"])
+def test_a_reminder_does_not_wait_for_what_will_not_come(new_pet, without):
+    if without == "voice":
+        new_pet.ears.ready.emit()
+        new_pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
+    else:
+        new_pet._listening.trigger()
+        new_pet.voice.event.emit("ready", None)
+    set_reminder(new_pet, minutes=0)
+    new_pet._look_for_reminders()
+    assert new_pet.reminders.all() == []
 
 
 def test_a_reminder_waits_for_the_voice_but_not_forever(new_pet, monkeypatch):
+    new_pet.ears.ready.emit()
     shown = []
     monkeypatch.setattr(new_pet.tray, "showMessage", lambda *note: shown.append(note))
     clock = [1000.0]
@@ -1397,6 +1472,16 @@ def test_the_pet_tells_when_it_lost_its_reminders(new_pet):
     new_pet.ears.ready.emit()
     new_pet.voice.event.emit("ready", None)
     assert new_pet.bubble.text.endswith("맞춰 둔 알림은 읽지 못했어. 다시 맞춰 줘.")
+
+
+def test_windows_tells_that_the_reminders_are_lost_even_without_a_greeting(new_pet, monkeypatch):
+    shown = []
+    monkeypatch.setattr(new_pet.tray, "showMessage", lambda *note: shown.append(note))
+    new_pet.start()
+    assert shown == []
+    new_pet.reminders.lost = True
+    new_pet.start()
+    assert shown == [("모모: 알림", app.LOST)]
 
 
 def test_the_menu_shows_the_reminders(pet):

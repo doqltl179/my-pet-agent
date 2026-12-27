@@ -3,6 +3,7 @@
 import calendar
 import contextlib
 import json
+import os
 import re
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
@@ -18,6 +19,10 @@ MONTHS = {"monthly": 1, "yearly": 12}
 SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 LATE = timedelta(minutes=5)  # From then on the pet says that it is late.
 ABOUT_LETTERS, SAY_LETTERS = 80, 200
+LONGEST_MINUTES = 366 * 24 * 60  # A larger number would end after the last year there is.
+BRACKETS = re.compile(
+    r"[\[\]<>]"
+)  # In a list for Claude, what follows them would look like the user's words.
 REMIND = re.compile(r"<remind>(.*?)(?:</remind>|$)", re.DOTALL | re.IGNORECASE)
 UNREMIND = re.compile(r"<unremind>(.*?)(?:</unremind>|$)", re.DOTALL | re.IGNORECASE)
 
@@ -38,7 +43,7 @@ class Plan:
 
     add: list[Reminder] = field(default_factory=list)
     remove: set[int] = field(default_factory=set)
-    problem: str = ""  # "past" or "unclear"; then nothing may be changed.
+    problem: str = ""  # "past", "unclear", "unknown" or "looked_up"; then nothing may be changed.
 
 
 def split(answer: str, now: datetime) -> tuple[str, Plan | None]:
@@ -56,27 +61,34 @@ def split(answer: str, now: datetime) -> tuple[str, Plan | None]:
     if not all(reminder.at for reminder in plan.add):
         plan.problem = "past"
     elif not plan.add and not plan.remove:
-        plan.problem = "unclear"
+        plan.problem = "unknown"
     return answer, plan
 
 
 def _read(raw: dict, now: datetime) -> Reminder:
     """Raises ValueError and the like for what cannot be understood."""
-    about, say = (" ".join(str(raw.get(key) or "").split()) for key in ("about", "say"))
+    about = _clean(raw.get("about"), ABOUT_LETTERS)
     if not about:
         raise ValueError("no reason")
     when, repeat = str(raw.get("when") or "").strip(), str(raw.get("repeat") or "").strip().lower()
     if later := re.fullmatch(r"\+\s*(\d+)\s*([smhd])", when.lower()):
         start = now.replace(microsecond=0) + timedelta(seconds=int(later[1]) * SECONDS[later[2]])
+    elif ":" not in when:
+        raise ValueError("no time")  # It would become midnight.
     else:
-        start = datetime.fromisoformat(when).replace(tzinfo=None)
+        start = _time(when)
     repeat = _repeat(repeat, start)
     # "Now" may be a few seconds ago by the time the answer is here.
     at = next_time(start, repeat, now - timedelta(minutes=1))
-    return Reminder(_whole(about[:ABOUT_LETTERS]), _whole((say or about)[:SAY_LETTERS]), start, repeat, at)
+    return Reminder(about, _clean(raw.get("say"), SAY_LETTERS) or about, start, repeat, at)
 
 
-def _whole(text: str) -> str:
+def _time(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=None)
+
+
+def _clean(text: object, letters: int) -> str:
+    text = " ".join(BRACKETS.sub(" ", str(text or "")).split())[:letters]
     return text.encode("utf-8", "replace").decode("utf-8")  # Half an emoji cannot be written to a file.
 
 
@@ -87,7 +99,7 @@ def _repeat(repeat: str, start: datetime) -> str:
         return repeat
     if every := re.fullmatch(r"(\d+)\s*([mh])", repeat):
         minutes = int(every[1]) * (60 if every[2] == "h" else 1)
-        if minutes:
+        if 0 < minutes <= LONGEST_MINUTES:
             return f"{minutes}m"
     days = (DAYS[start.weekday()],) if repeat == "weekly" else NAMED_DAYS.get(repeat)
     if not days:
@@ -188,9 +200,9 @@ class Reminders(QObject):
         return " / ".join(lines) or "없음"
 
     def apply(self, plan: Plan) -> tuple[list[Reminder], list[Reminder]]:
-        """Returns what was added and removed. Raises KeyError when there is nothing to remove, or OSError."""
+        """Returns what was added and removed. Raises KeyError for an unknown number, or OSError."""
         removed = [reminder for reminder in self.all() if reminder.id in plan.remove]
-        if plan.remove and not removed:
+        if len(removed) < len(plan.remove):  # The pet would say that it removed all of them.
             raise KeyError(*plan.remove)
         kept = [reminder for reminder in self._all if reminder not in removed]
         added = []
@@ -227,22 +239,24 @@ class Reminders(QObject):
             entries = json.loads(_file().read_text(encoding="utf-8"))
             return [
                 Reminder(
-                    str(entry["about"]),
-                    str(entry["say"]),
-                    start := datetime.fromisoformat(entry["start"]),
+                    _clean(entry["about"], ABOUT_LETTERS),
+                    _clean(entry["say"], SAY_LETTERS),
+                    start := _time(entry["start"]),
                     _repeat(entry["repeat"], start),
-                    datetime.fromisoformat(entry["at"]),
+                    _time(entry["at"]),
                     int(entry["id"]),
                 )
                 for entry in entries
             ]
         except FileNotFoundError:
             return []
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except OSError:  # Another program may use it just now, so the next start may read it.
+            self.lost = self._in_the_way = True
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
             self.lost = self._in_the_way = True
             with contextlib.suppress(OSError):
                 self._put_aside()
-            return []
+        return []
 
     def _put_aside(self) -> None:
         _file().replace(_file().with_name(f"reminders-broken {datetime.now():%Y-%m-%d %H-%M-%S}.json"))
@@ -255,7 +269,10 @@ class Reminders(QObject):
         if self._in_the_way:
             self._put_aside()
         new = _file().with_suffix(".new")  # Never half a file, even when the PC turns off now.
-        new.write_text(text, encoding="utf-8")
+        with new.open("w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
         new.replace(_file())
 
 

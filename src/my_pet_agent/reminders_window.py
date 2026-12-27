@@ -1,6 +1,6 @@
 """The list of reminders, where the user can see and remove them."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -21,7 +21,9 @@ NOTHING = "맞춰 둔 알림이 없습니다."
 LOST = "맞춰 둔 알림을 읽지 못했습니다. 읽지 못한 파일은 .my-pet-agent 폴더에 그대로 두었습니다."
 HOW = (
     "알림은 펫에게 말해서 맞추고 바꿉니다. 이렇게 말해 보세요.\n"
-    "“내일 아침 8시에 약 먹으라고 알려 줘”, “평일마다 저녁 7시에 운동하라고 알려 줘”, “약 알림 9시로 바꿔 줘”"
+    "“내일 아침 8시에 약 먹으라고 알려 줘”, “평일마다 저녁 7시에 운동하라고 알려 줘”, "
+    "“약 알림 9시로 바꿔 줘”\n"
+    "고른 알림은 Delete 키로도 지울 수 있습니다."
 )
 
 
@@ -35,38 +37,43 @@ class RemindersWindow(QWidget):
         self._table.setHorizontalHeaderLabels(COLUMNS)
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().sectionResized.connect(
+            self._table.resizeRowsToContents,
+            Qt.ConnectionType.QueuedConnection,  # The new widths count only after the signal.
+        )
         self._table.verticalHeader().hide()
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setTabKeyNavigation(False)  # Tab goes on to the button.
         self._table.itemSelectionChanged.connect(self._refresh_button)
-        QShortcut(
-            QKeySequence.StandardKey.Delete,
-            self._table,
-            self._remove,
-            context=Qt.ShortcutContext.WidgetShortcut,
-        )
+        delete = QShortcut(QKeySequence.StandardKey.Delete, self._table, self._remove)
+        delete.setAutoRepeat(False)  # A key held too long must not empty the list.
         self._remove_button = QPushButton("고른 알림 지우기")
         self._remove_button.clicked.connect(self._remove)
         self._status = QLabel()
+        self._status.setTextFormat(Qt.TextFormat.PlainText)  # It shows what Claude wrote.
         how = QLabel(HOW)
         for label in (self._status, how):
             label.setWordWrap(True)
         layout = QVBoxLayout(self)
         for widget in (self._table, self._status, self._remove_button, how):
             layout.addWidget(widget)
-        self.resize(560, 420)
+        line = self.fontMetrics().height()  # Large letters need a large window.
+        self.resize(35 * line, 28 * line)
         reminders.changed.connect(self._show_all)
         self._show_all()
 
     def showEvent(self, event) -> None:
         self._show_all()  # "올해" may have become last year.
         self._table.setFocus()
+        if not self._chosen():  # Otherwise no key but Space chooses the first one.
+            self._table.setCurrentCell(0, 0)
         super().showEvent(event)
 
     def _show_all(self) -> None:
         chosen = self._chosen()
         reminders = self._reminders.all()
+        quiet = QSignalBlocker(self._table)  # The button would lose the focus when it is off for a moment.
         self._table.setRowCount(len(reminders))
         self._table.clearSelection()
         mode = self._table.selectionMode()
@@ -76,12 +83,17 @@ class RemindersWindow(QWidget):
             for column, text in enumerate(texts):
                 item = QTableWidgetItem(text)
                 item.setData(Qt.ItemDataRole.UserRole, reminder.id)
-                item.setToolTip(text)
                 self._table.setItem(row, column, item)
+            # A screen reader says only the cell with the focus, and the time does not tell which one it is.
+            self._table.item(row, 0).setData(Qt.ItemDataRole.AccessibleTextRole, ", ".join(texts))
             if reminder.id in chosen:
                 self._table.selectRow(row)
         self._table.setSelectionMode(mode)
-        self._status.setText("" if reminders else LOST if self._reminders.lost else NOTHING)
+        self._table.resizeRowsToContents()
+        quiet.unblock()
+        status = "" if reminders else LOST if self._reminders.lost else NOTHING
+        self._status.setText(status)
+        self._table.setAccessibleDescription(status)
         self._refresh_button()
 
     def _chosen(self) -> set[int]:
@@ -94,7 +106,7 @@ class RemindersWindow(QWidget):
         chosen = self._chosen()
         if not chosen:
             return
-        row = self._table.currentRow()
+        row, column = self._table.currentRow(), self._table.currentColumn()
         try:
             _, removed = self._reminders.apply(Plan(remove=chosen))
         except OSError as problem:
@@ -103,7 +115,7 @@ class RemindersWindow(QWidget):
             text = f"지웠습니다: {', '.join(reminder.about for reminder in removed)}"
             left = self._table.rowCount()
             if left:  # The next one can be removed at once.
-                self._table.setCurrentCell(min(row, left - 1), 0)
+                self._table.setCurrentCell(min(row, left - 1), column)
             else:
                 text += f"\n{NOTHING}"
         self._status.setText(text)

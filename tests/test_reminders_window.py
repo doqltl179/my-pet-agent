@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -50,6 +51,63 @@ def test_the_list_follows_the_reminders(store, window):
     table = window._table
     assert [table.item(row, 2).text() for row in (0, 1)] == ["매달", "한 번"]
     assert not window._remove_button.isEnabled()
+
+
+def test_the_first_one_is_chosen_when_the_list_opens(store, window):
+    add(store, "약 먹기")
+    window.close()
+    window.show()
+    assert QTest.qWaitForWindowActive(window)
+    assert window._chosen() == {1}  # With a single one, no arrow key would choose it.
+    add(store, "빨래")
+    window._table.selectRow(1)
+    chosen = window._chosen()
+    window.hide()
+    window.show()
+    assert window._chosen() == chosen != {1}
+
+
+def test_a_key_held_too_long_removes_only_one(window):
+    (delete,) = window._table.findChildren(QShortcut)
+    assert not delete.autoRepeat()
+
+
+def test_a_screen_reader_can_tell_which_reminder_it_is(store, window):
+    assert window._table.accessibleDescription() == NOTHING
+    add(store, "약 먹기", "빨래")
+    first = window._table.item(0, 0)
+    told = first.data(Qt.ItemDataRole.AccessibleTextRole)
+    assert told == f"{first.text()}, 약 먹기, 매달"
+    assert window._table.accessibleDescription() == ""
+    window._table.setCurrentCell(0, 1)
+    window._remove()
+    assert window._table.currentColumn() == 1
+
+
+def test_a_long_reminder_can_be_read_whole(store, window):
+    add(store, "약 먹기", "병원 예약 전화하기 " * 7)
+    table = window._table
+    assert table.rowHeight(1) > 1.8 * table.rowHeight(0)
+    window.resize(3 * window.width(), window.height())
+    QApplication.processEvents()
+    assert table.rowHeight(1) < 1.8 * table.rowHeight(0)
+
+
+def test_what_claude_wrote_is_never_shown_as_html(store, window):
+    add(store, "<img src='//example.invalid/a.png'>")
+    window._table.selectRow(0)
+    window._remove()
+    assert window._status.textFormat() == Qt.TextFormat.PlainText
+    assert "<img" in window._status.text()
+
+
+def test_the_button_keeps_the_focus_when_the_pet_changes_the_list(store, window):
+    add(store, "약 먹기", "빨래")
+    window._table.selectRow(1)
+    window._remove_button.setFocus()
+    store.apply(Plan(remove={1}))
+    assert window._remove_button.hasFocus()
+    assert window._chosen() == {2}
 
 
 @pytest.mark.parametrize("way", ["button", "key"])

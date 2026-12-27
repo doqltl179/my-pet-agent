@@ -18,7 +18,7 @@ from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running
 from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
-from my_pet_agent.reminders_window import RemindersWindow
+from my_pet_agent.reminders_window import LOST, RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.watcher import Moment, Watcher
@@ -50,13 +50,17 @@ REMINDER_PROBLEMS = {
         "ko": "그 알림을 찾지 못했어. 어떤 알림이야?",
         "ja": "そのお知らせが見つからなかったよ。どのお知らせ？",
     },
+    "looked_up": {
+        "ko": "웹에서 찾아본 다음이라 알림은 지우거나 바꾸지 않았어. 어떤 알림인지 다시 말해 줄래?",
+        "ja": "ウェブで調べたあとだから、お知らせはそのままだよ。どれのことか、もう一度言ってくれる？",
+    },
     "unsaved": {"ko": "알림 목록을 저장하지 못했어.", "ja": "お知らせを保存できなかったよ。"},
 }
 LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
 REMINDER_LINES = 5  # The bubble shows no more of them.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
-REMINDER_WAIT_SECONDS = 60  # The voice may still be loading. Later the bubble has to do.
+REMINDER_WAIT_SECONDS = 60  # The pet may still be getting ready. Later the bubble has to do.
 # Said when Claude has no words for it, because the user counts on this one.
 TOO_LONG = {
     "game": {
@@ -138,6 +142,7 @@ class Pet(QObject):
         self._answer = self._memo = ""  # What it says, and what the bubble shows below that.
         self._answer_seconds = ANSWER_SECONDS
         self._reminded = ""  # What it has just reminded the user of, until Claude knows it.
+        self._talked = True  # Not only a reminder, which Claude does not hear of until the user answers.
         self._due_since: float | None = None
         self._open_until = 0.0
         self._reader_seen = 0  # Checks in a row that found a screen reader.
@@ -148,7 +153,9 @@ class Pet(QObject):
         self._talk_on = QTimer(self, singleShot=True)
         self._talk_on.timeout.connect(self._fall_asleep)
         self._forget = QTimer(self, singleShot=True, interval=FORGET_MS)
-        self._forget.timeout.connect(self._on_forget)
+        self._forget.timeout.connect(self.brain.start)
+        self._forget_reminded = QTimer(self, singleShot=True, interval=FORGET_MS)
+        self._forget_reminded.timeout.connect(self._drop_reminded)
         self._new_topic = self._rename_after_answer = False
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
@@ -212,6 +219,8 @@ class Pet(QObject):
         self._start_voice()
         self.watcher.start()
         self._show_signs()
+        if self.reminders.lost:  # The greeting tells it, too, but may never come.
+            self.tray.showMessage(f"{self._names['ko']}: 알림", LOST)
 
     def close(self) -> None:
         self.watcher.stop()
@@ -396,6 +405,7 @@ class Pet(QObject):
             paused = FORGET_MS - self._forget.remainingTime() > NEW_TOPIC_MS
             self._new_topic = self._forget.isActive() and (self._new_topic or paused)
         self.ears.language = language
+        self._talked = True
         if is_only_name(text):
             self._stay_open()
             self._greet.start()
@@ -412,7 +422,7 @@ class Pet(QObject):
         may_look = self._may_look and not picture
         known = self.reminders.for_claude(), self._reminded
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look, *known))
-        self._new_topic, self._reminded = False, ""
+        self._new_topic = False
 
     def _look(self, text: str) -> str | None:
         """A picture of the screen, but only from a request to look until the end of that conversation."""
@@ -458,6 +468,7 @@ class Pet(QObject):
         if busy or not self._greeted or not self._may_listen():
             return
         self._moment = moment
+        self._talked = True
         self._set_state("thinking")  # Without a bubble: Claude may find nothing to say.
         self.brain.ask(Question(moment.facts, self.ears.language, may_look=False, first=True))
 
@@ -512,10 +523,12 @@ class Pet(QObject):
         if self._moment:
             self._end_moment(text)
         else:
+            self._drop_reminded()
             self._reply(text)
 
     def _on_noted(self, text: str, memo: str) -> None:
         self._brain_problem = None
+        self._drop_reminded()
         problem, shown = self._keep_memo(memo)
         self._reply(problem or text, shown)
 
@@ -531,6 +544,7 @@ class Pet(QObject):
 
     def _on_arranged(self, text: str, plan: Plan, memo: str) -> None:
         self._brain_problem = None
+        self._drop_reminded()
         problem, shown = self._arrange(plan)
         if memo:
             memo_problem, memo_shown = self._keep_memo(memo)
@@ -571,8 +585,9 @@ class Pet(QObject):
             return
         if self.state == "open" and (self._hearing or self._greet.isActive()):
             return
-        voice_loads = self.voice.running and not (self._voice_ready or self._voice_problem)
-        if voice_loads and time.monotonic() - self._due_since < REMINDER_WAIT_SECONDS:
+        speaks = self._voice_ready or self._voice_problem or not self.voice.running
+        hears = self._ears_ready or not self._listening.isChecked()  # The user may want to answer.
+        if not (speaks and hears) and time.monotonic() - self._due_since < REMINDER_WAIT_SECONDS:
             return
         if due := self.reminders.take_due(now):
             self._remind(due, now)
@@ -584,16 +599,15 @@ class Pet(QObject):
             language = "ja" if is_japanese(late[0].say) else "ko"
             lines += [LATE_NEWS[language], *(reminder.say for reminder in late)]
         self._reminded = ", ".join(reminder.about for reminder in due)
+        self._forget_reminded.start()
+        self._talked = False
         self.window.hop()
         self.tray.showMessage(f"{self._names['ko']}: 알림", self._reminded)
-        # Nobody expects a voice now, so it leaves the words to a screen reader.
-        self._reply(
-            " ".join(lines), self._list(REMINDER, due), REMINDER_SECONDS, aloud=not screen_reader_running()
-        )
+        # Also aloud beside a screen reader, which may not read the bubble while another program is in use.
+        self._reply(" ".join(lines), self._list(REMINDER, due), REMINDER_SECONDS)
 
-    def _on_forget(self) -> None:
+    def _drop_reminded(self) -> None:
         self._reminded = ""
-        self.brain.start()
 
     def _reply(self, text: str, memo: str = "", seconds: float = ANSWER_SECONDS, aloud: bool = True) -> None:
         self._talk_on.stop()
@@ -683,7 +697,8 @@ class Pet(QObject):
         if self._rename_after_answer:
             self._rename_after_answer = False
             self.brain.start()
-        self._forget.start()
+        if self._talked:  # Otherwise reminders could keep an old conversation and its pictures forever.
+            self._forget.start()
         if not self._may_listen():
             self._rest("듣기가 꺼져 있거나 설정 창이 열려 있음")
             return
