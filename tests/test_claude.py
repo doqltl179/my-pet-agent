@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -13,6 +14,8 @@ from my_pet_agent import brain as brain_module
 from my_pet_agent import claude_code, settings
 from my_pet_agent.brain import (
     ENOUGH,
+    FIRST_WORDS,
+    HOW_TO_SAY,
     LOOKUPS,
     MEMO_DONE,
     MEMO_EMPTY,
@@ -349,3 +352,59 @@ def test_claude_learns_both_names(monkeypatch):
     assert "모모" in prompts[0] and "モモ" in prompts[0]
     assert "초코" in prompts[1] and "チョコ" in prompts[1]
     assert "모모" not in prompts[1] and "モモ" not in prompts[1]
+
+
+def first_words(monkeypatch, reply):
+    """What comes of Claude's reply when nobody asked anything."""
+    brain, came = Brain(settings.NAMES), []
+    brain._chat, brain._process = object(), SimpleNamespace(stdin=io.StringIO())
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain.answered.connect(came.append)
+    brain.noted.connect(lambda *_: pytest.fail("Nobody asked for a memo."))
+    brain.wants_to_look.connect(lambda: pytest.fail("Nobody let it look."))
+    brain.kept_quiet.connect(lambda: came.append(None))
+    brain.ask(Question("사용자가 방금 돌아옴", "ko", may_look=False, first=True))
+    asked = json.loads(brain._process.stdin.getvalue().splitlines()[-1])["message"]["content"][0]["text"]
+    assert FIRST_WORDS in asked and asked.endswith(HOW_TO_SAY)
+    assert not re.search(r"\d", asked)  # What the user did when is nobody's business.
+    brain._on_replied(brain._chat, reply)
+    return came
+
+
+@pytest.mark.parametrize(
+    ("reply", "said"),
+    [
+        ("<say>왔구나! 산책 갈래?</say>", "왔구나! 산책 갈래?"),
+        ("(Short, casual.)\n<say>왔구나!\n산책 갈래?</say> 끝.", "왔구나! 산책 갈래?"),
+        ("<say>왔구나!", "왔구나!"),
+        ("먼저 말을 걸 상황이네.", None),
+        ("<say></say>", None),
+        ("<say><look></say>", None),
+        ("", None),
+        ("<say>그림 그릴래?<memo>그림</memo></say>", "그림 그릴래?"),
+    ],
+)
+def test_first_words_are_only_said(monkeypatch, reply, said):
+    assert first_words(monkeypatch, reply) == [said]
+
+
+def test_an_answer_that_copies_the_tag_of_first_words_is_read_without_it(monkeypatch):
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain, came = Brain(settings.NAMES), []
+    brain._chat, brain._process = object(), SimpleNamespace(stdin=io.StringIO())
+    brain.answered.connect(came.append)
+    brain.ask(Question("뭐가 좋을까?", "ko"))
+    brain._on_replied(brain._chat, "<say>그림 그리자.</say>")
+    assert came == ["그림 그리자."]
+
+
+def test_what_the_user_did_does_not_become_search_words(searcher):
+    searcher.try_to_ask("뭐 해?")
+    searcher._question = Question("사용자가 방금 돌아옴", "ko", may_look=False, first=True)
+    assert searcher.use(query="Blender 하는 법")["behavior"] == "deny"
+
+
+def test_only_first_words_are_marked(monkeypatch):
+    _, question = sent(monkeypatch, "뭐 해?", "ko")
+    text = question["message"]["content"][0]["text"]
+    assert FIRST_WORDS not in text and HOW_TO_SAY not in text
