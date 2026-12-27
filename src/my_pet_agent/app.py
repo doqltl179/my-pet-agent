@@ -498,7 +498,7 @@ class Pet(QObject):
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
-        self._may_look = False
+        self._may_look = self.state == "idle"  # Asleep, there is nothing to say no to.
         if self.state == "open":
             self._rest()
         else:

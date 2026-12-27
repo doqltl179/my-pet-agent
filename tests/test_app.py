@@ -858,6 +858,19 @@ def test_after_a_no_only_a_request_or_sleep_lets_the_pet_look_again(pet, screen)
     assert pet.brain.pictures == [None, None, "picture 1", None]
 
 
+@pytest.mark.parametrize("before", ["settings", "listening off and on"])
+def test_what_happens_while_it_sleeps_is_not_a_no(pet, before):
+    if before == "settings":
+        pet._open_settings()
+        pet.settings.close()
+    else:
+        pet._listening.trigger()
+        pet._listening.trigger()
+        pet.ears.ready.emit()
+    pet.ears.heard.emit("모모야, 이거 왜 안 되지?", "ko")
+    assert pet.brain.may_look == [True]
+
+
 def test_only_a_request_ends_a_no(pet, screen):
     popup = "이 팝업 그만 뜨게 하려면 어떻게 해?"  # Not a no itself, but it closes the eyes.
     for text in ("모모야, 화면 보지 마", popup, "화면 봐 줘", popup):
