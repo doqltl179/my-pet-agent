@@ -92,7 +92,7 @@ Not available (report the gap, do not guess): `build`, `typecheck`, `e2e`, `work
 | `hosting.ci` | false |
 | `hosting.area_labels` | — |
 | `docs.readme` | README.md |
-| `docs.changelog` | — |
+| `docs.changelog` | src/my_pet_agent/CHANGELOG.md |
 | `docs.source_locale` | ko |
 | `docs.specs_dir` | — |
 | `docs.adr_dir` | — |

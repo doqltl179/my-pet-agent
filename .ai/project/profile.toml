@@ -34,7 +34,7 @@ run = "uv run my-pet-agent"
 
 [docs]
 readme = "README.md"
-changelog = ""
+changelog = "src/my_pet_agent/CHANGELOG.md"
 source_locale = "ko"
 specs_dir = ""
 adr_dir = ""
