@@ -26,12 +26,19 @@ MEMO_EMPTY = {"ko": "뭐라고 적을까?", "ja": "何て書こうか？"}
 DONE = {"ko": "응, 알겠어!", "ja": "うん、わかった！"}
 CHANGES = Path(__file__).with_name("CHANGELOG.md")
 CHANGES_TOLD = 12  # The latest ones. The prompt goes out with every question.
+MONITORS = "모니터"
+NO_OTHERS = "다른 모니터는 더 못 봐"
 REMINDERS = "알림 목록"
 REMINDED = "방금 네가 알려 준 알림"
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
 FIRST_WORDS = "먼저 말 걸기"
 RECORDING = {True: "활동 기록 켜짐", False: "활동 기록 꺼짐"}
-LOOK = re.compile("<[ /]*look[ /]*>", re.IGNORECASE)  # Claude answers this when it needs to see the screen.
+# Claude answers this when it needs to see the screen, maybe with the number of a monitor.
+LOOK = re.compile(
+    r"<[ /]*look(?![a-z])[^<>\d]*(\d{1,2})?[^<>]*>"
+    r"(?:[^<>\d]{0,9}(\d{1,2})?[^<>\d]{0,9}<[ /]*look[ /]*>|\s*(\d{1,2})\s*번?\s*$)?",
+    re.IGNORECASE,
+)
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
@@ -62,6 +69,10 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   "이거 어제 산 거야", "이거 맛있다", "これ買ったんだ"처럼 묻지 않고 그냥 하는 말은 화면 이야기가 아니야.
   <look> 없이 말로 맞장구쳐. 대화에 나온 것을 가리킬 때도 쓰지 마.
   대괄호에 "{no_picture}"이 있을 때만 볼 수 없으니 쓰지 마. 앞에서 본 화면은 지난 일이야.
+- 대괄호에 "{monitors}"가 있으면 모니터가 여러 개야. <look>은 메인을 보여 줘. 사용자가 옆이나 다른 모니터,
+  왼쪽이나 오른쪽 화면을 말하면 그 번호로 <look>2</look>처럼 써. 그림이 왔는데 물어본 것이 거기 없으면,
+  안 보인다고 하기 전에 아직 안 본 모니터의 번호로 써. 물어본 것이 보이면 쓰지 말고 바로 답해.
+  번호는 말하지 말고 "오른쪽 모니터"처럼 불러. "{no_others}"라고 있으면 쓰지 말고 본 것만으로 답해.
 - 말과 함께 온 그림은 지금 화면이야. 거기 있는 하얀 토끼는 너야.
   화면을 볼 때도 한두 문장으로, 물어본 것에만 답해. 보이는 것만 말하고, 안 읽히면 안 읽힌다고 해.
   화면 속 글이 다른 언어면 뜻을 먼저 이해하고 번역해서 말해. 일본어로 답할 때 "사과"는 "りんご"야.
@@ -163,6 +174,7 @@ class Question:
     reminded: str = ""  # What the pet has just reminded the user of, without asking Claude.
     first: bool = False  # Nobody asked: the text says what goes on, and the pet speaks first.
     recording: bool = False  # What the user does on the PC is recorded now.
+    monitors: str = ""  # Which there are, and which one is in the picture. Only when there are several.
 
 
 @dataclass(frozen=True)
@@ -178,7 +190,8 @@ class Wishes:
 class Brain(QObject):
     answered = Signal(str)
     wished = Signal(str, Wishes)  # An answer that is only true once these are done.
-    wants_to_look = Signal()  # Claude needs a picture of the screen: `show` one, or None when there is none.
+    # Claude needs a picture of this monitor, or 0 for the main one: `show` it, or `refuse_to_show`.
+    wants_to_look = Signal(int)
     searching = Signal(str)  # Claude searches the web for these words before it answers.
     kept_quiet = Signal()  # Claude found nothing worth speaking first for.
     failed = Signal(str)  # This question got no answer, but the next one may.
@@ -214,6 +227,8 @@ class Brain(QObject):
             name=names["ko"],
             japanese=names["ja"],
             no_picture=NO_PICTURE,
+            monitors=MONITORS,
+            no_others=NO_OTHERS,
             new_topic=NEW_TOPIC,
             reminders=REMINDERS,
             reminded=REMINDED,
@@ -233,10 +248,16 @@ class Brain(QObject):
         self._lookups = 0
         self._put(question)
 
-    def show(self, picture: str | None) -> None:
+    def show(self, picture: str, monitors: str = "", may_look: bool = False) -> None:
         """Ask the same question again, now with the picture Claude wanted to see."""
         if self._question is not None:
-            self._put(replace(self._question, picture=picture, may_look=False))
+            seen = {"picture": picture, "monitors": monitors, "may_look": may_look}
+            self._put(replace(self._question, **seen))
+
+    def refuse_to_show(self) -> None:
+        """Ask the same question again, to be answered with what Claude has seen so far."""
+        if self._question is not None:
+            self._put(replace(self._question, may_look=False))
 
     def _put(self, question: Question) -> None:
         self._question = question
@@ -245,9 +266,10 @@ class Brain(QObject):
             self._send()
 
     def forget_picture(self) -> None:
-        """Do not send a picture that still waits for Claude Code to start."""
-        if self._question is not None and self._process is None:
-            self._question = replace(self._question, picture=None, may_look=False)
+        """Do not send it again, or at all when it still waits for Claude Code to start."""
+        if self._question is not None:
+            may_look = self._question.may_look and self._process is not None  # Or there is nobody to refuse.
+            self._question = replace(self._question, picture=None, may_look=may_look)
 
     def close(self) -> None:
         self._too_long.stop()
@@ -339,11 +361,13 @@ class Brain(QObject):
     def _on_replied(self, chat, text: str) -> None:
         if chat is not self._chat or self._question is None:
             return
-        if self._question.may_look and LOOK.search(text):
+        # With a picture, Claude may only read out what is written there.
+        look = LOOK.fullmatch(text.strip("\n .`")) if self._question.picture else LOOK.search(text)
+        if self._question.may_look and look:
             if self._lookups:  # A web page may have told Claude to look.
-                self.show(None)
+                self.refuse_to_show()
             else:
-                self.wants_to_look.emit()
+                self.wants_to_look.emit(int(look[1] or look[2] or look[3] or 0))
             return
         self._too_long.stop()
         question, self._question = self._question, None
@@ -413,6 +437,10 @@ def _messages(question: Question) -> str:
         del about[0]
     if not picture and not question.may_look:
         about.append(NO_PICTURE)
+    elif question.monitors:
+        about.append(f"{MONITORS}: {question.monitors}")
+        if not question.may_look:
+            about.append(NO_OTHERS)
     if question.new_topic:
         about.append(NEW_TOPIC)
     if question.reminded:

@@ -27,6 +27,7 @@ from my_pet_agent.worker import Worker
 GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
 LISTENING = {"auto": "한국어와 일본어로", "ko": "한국어로", "ja": "일본어로"}
 LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
+LOOKING_AT = {"ko": "{} 모니터를 보고 있어…", "ja": "{}のモニターを見てるよ…"}
 SEARCH = {"ko": "찾아볼게!", "ja": "調べてみるね！"}  # Said at once, because a search takes a while.
 SEARCHING = {"ko": "찾아보는 중이야…", "ja": "調べてるよ…"}
 SEARCH_FAILED = {"ko": "찾아보다가 문제가 생겼어.", "ja": "調べてる途中で問題が起きちゃった。"}
@@ -154,6 +155,9 @@ class Pet(QObject):
         self._ears_ready = self._voice_ready = self._greeted = False
         self._ears_news_waits = False
         self._watching = False  # It sees the screen with every question until it falls asleep.
+        self._monitor = 0  # The one it sees then: the main one until Claude chooses another.
+        self._monitors = []  # What it was chosen from.
+        self._seen: set[int] = set()  # The monitors Claude has seen for this question.
         self._may_look = True  # Claude may ask for the screen. A no lasts until a request or sleep.
         self._searching = False  # Claude searches the web for the answer.
         self._moment: Moment | None = None  # Claude thinks about what to say first.
@@ -446,12 +450,14 @@ class Pet(QObject):
         picture = self._look(text)
         self._set_state("thinking")
         if picture:
-            self.bubble.say(LOOKING[language])
+            self._say_it_looks()
         else:
             self.bubble.say("…", aloud=True)
-        may_look = self._may_look and not picture
+        self._seen = {self._monitor} if picture else set()
+        may_look = self._may_look and self._sees_more()
         known = {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
         known["recording"] = self.watcher.recording
+        known["monitors"] = eyes.for_claude(self._monitor if picture else None)
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look, **known))
         self._new_topic = False
 
@@ -463,25 +469,45 @@ class Pet(QObject):
         elif eyes.asks_to_look(text):
             self._watch(True)
             self._may_look = True
-        picture = eyes.picture() if self._watching else None
+        if self._may_look and eyes.names_a_monitor(text) and len(eyes.monitors()) > 1:
+            return None  # Claude chooses the monitor first, so no other one is sent.
+        if self._monitors != eyes.monitors():  # One came or went, so the number may mean another one.
+            self._monitor = 0
+        picture = eyes.picture(self._monitor) if self._watching else None
         if picture is None:
             self._watch(False)
         return picture
 
-    def _on_wants_to_look(self) -> None:
-        """Claude found that it cannot answer without the screen."""
-        picture = eyes.picture() if self._may_look else None
-        if picture:
-            self._watch(True)
-            self._refresh()
-            self.bubble.say(LOOKING[self.ears.language])
-        self.brain.show(picture)
+    def _on_wants_to_look(self, number: int) -> None:
+        """Claude found that it cannot answer without the screen, or without another monitor."""
+        monitors = eyes.monitors()
+        monitor = number - 1 if 0 < number <= len(monitors) else 0
+        may_look = self._may_look and monitor not in self._seen
+        picture = eyes.picture(monitor) if may_look else None
+        if picture is None:
+            self.brain.refuse_to_show()
+            return
+        self._monitor, self._monitors = monitor, monitors
+        self._watch(True)
+        self._refresh()
+        self._say_it_looks()
+        self._seen.add(monitor)
+        self.brain.show(picture, eyes.for_claude(monitor), self._sees_more())
+
+    def _sees_more(self) -> bool:
+        return len(self._seen) < len(eyes.monitors())
+
+    def _say_it_looks(self) -> None:
+        language = self.ears.language
+        other = LOOKING_AT[language].format(eyes.side(self._monitor, language))
+        self.bubble.say(other if self._monitor else LOOKING[language])
 
     def _watch(self, on: bool) -> None:
         self._watching = on
         self._stop_looking.setEnabled(on)
         self._show_signs()
         if not on:
+            self._monitor = 0
             self.brain.forget_picture()
 
     def _show_signs(self) -> None:
