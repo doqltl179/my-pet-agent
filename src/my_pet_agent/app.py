@@ -20,6 +20,7 @@ from my_pet_agent.worker import Worker
 GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
 HOW_TO_CALL = {"ko": f"{NAME}야", "ja": "モモちゃん"}
 GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
+VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
 TALK_ON_MS = 8_000  # No name is needed when the next sentence starts this soon after an answer.
@@ -105,6 +106,8 @@ class Pet(QObject):
 
     def _on_loading(self, who: str, done: float, total: float) -> None:
         self._loading[who] = done, total
+        if not self._listening.isChecked():  # Told to rest, so it stays quiet about this, too.
+            return
         # Answers and problems must stay readable, so this only follows its own words or an empty bubble.
         if self.bubble.isVisible() and self.bubble.text not in (GETTING_READY, self._progress):
             return
@@ -122,6 +125,8 @@ class Pet(QObject):
         self.bubble.say(self._progress, seconds, aloud=not tell, done=done / total)
 
     def _start_ears(self) -> None:
+        self._ears_ready = False
+        self._loading.pop("ears", None)
         self._language = settings.language()
         self.ears.start(self._language)
 
@@ -153,12 +158,17 @@ class Pet(QObject):
             self._show_only()
 
     def _say_hello(self) -> None:
-        if self._greeted or not self._ears_ready or not (self._voice_ready or self._voice_problem):
+        listening = self._listening.isChecked()
+        if self._greeted or (listening and not self._ears_ready):
+            return
+        if not (self._voice_ready or self._voice_problem):
             return
         self._greeted = True
         if self.state != "idle":  # Already called while it was getting ready.
             return
         self._refresh()
+        if not listening:
+            return
         if self._brain_problem:
             self.bubble.say(self._brain_problem)
             return
@@ -241,7 +251,7 @@ class Pet(QObject):
         if name == "ready":
             self._voice_ready = True
             if self._greeted and self.bubble.text == GETTING_READY:  # It was downloaded again.
-                self.bubble.say("이제 목소리로 말할 수 있어.", 3)
+                self.bubble.say(VOICE_IS_BACK, reading_seconds(VOICE_IS_BACK))
             self._say_hello()
         elif name == "started" and self.state == "talking":
             self.bubble.say(self._answer, aloud=True)

@@ -31,3 +31,18 @@ def test_a_microphone_lost_after_turning_listening_off_is_not(listening):
     listening.ready.connect(while_waiting.start)
     listening._run(listening._stopped, "auto")
     assert problems == []
+
+
+def test_ears_turned_off_during_a_download_stay_silent(listening, monkeypatch):
+    told = []
+    listening.loading.connect(lambda *amounts: told.append(amounts))
+    listening.ready.connect(lambda: told.append("ready"))
+
+    def download(name, language, progress):
+        progress(1.0, 4.0)
+        listening.stop()
+        progress(2.0, 4.0)
+
+    monkeypatch.setattr(ears, "Listener", download)
+    listening._run(listening._stopped, "auto")
+    assert told == [(1.0, 4.0)]

@@ -155,7 +155,11 @@ class Ears(QObject):
         blocks: queue.Queue = queue.Queue()
         problem = "음성 인식 모델을 준비하지 못했습니다."
         try:
-            listener = Listener(self._name, language, self.loading.emit)
+            listener = Listener(
+                self._name, language, lambda *amounts: stopped.is_set() or self.loading.emit(*amounts)
+            )
+            if stopped.is_set():  # Turned off during the download.
+                return
             problem = "마이크로 들을 수 없습니다."
             with sounddevice.InputStream(
                 samplerate=RATE,
