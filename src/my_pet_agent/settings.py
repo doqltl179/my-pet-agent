@@ -14,6 +14,10 @@ NAMES = {"ko": "모모", "ja": "モモ"}
 NAME_LETTERS = {"ko": "[가-힣]{2,6}", "ja": "[ぁ-ゖァ-ヶ一-鿿][ぁ-ゖァ-ヶー一-鿿々]{1,7}"}
 NAME_RULES = {"ko": "한국어 이름은 한글 2~6글자", "ja": "일본어 이름은 가나나 한자 2~8글자"}
 LANGUAGES = {"auto": "부르는 말에 맞추기", "ko": "한국어만", "ja": "일본어만"}
+# Nothing is recorded until the user turns it on.
+SWITCHES = {"record": False, "record_titles": True, "speak_first": True}
+HOURS = {"game": 3, "youtube": 2}  # Without a break, before the pet says that it is too long.
+MOST_HOURS = 12
 
 # Every voice clip says this line. The voice model needs the clip together with its exact words.
 SAMPLE_LINE = "모모 왔어! 오늘 게임 진짜 오래 했네? 우리 잠깐만 쉬자, 응?"
@@ -69,6 +73,24 @@ def choose_name(key: str, name: str) -> None:
     _choose(f"name_{key}", name)
 
 
+def is_on(switch: str) -> bool:
+    chosen = _choices().get(switch)
+    return chosen if isinstance(chosen, bool) else SWITCHES[switch]
+
+
+def turn(switch: str, on: bool) -> None:
+    _choose(switch, on)
+
+
+def hours(kind: str) -> int:
+    chosen = _choices().get(f"hours_{kind}")
+    return chosen if type(chosen) is int and 1 <= chosen <= MOST_HOURS else HOURS[kind]
+
+
+def choose_hours(kind: str, chosen: int) -> None:
+    _choose(f"hours_{kind}", chosen)
+
+
 def _is_name(key: str, name: object) -> bool:
     return isinstance(name, str) and re.fullmatch(NAME_LETTERS[key], name) is not None
 
@@ -85,7 +107,7 @@ def _choice(about: str, known: dict, default: str):
     return known[chosen if isinstance(chosen, str) and chosen in known else default]
 
 
-def _choose(about: str, chosen: str) -> None:
+def _choose(about: str, chosen: str | bool | int) -> None:
     choices = json.dumps(_choices() | {about: chosen}, ensure_ascii=False)
     HOME.mkdir(parents=True, exist_ok=True)
     (HOME / "settings.json").write_text(choices, encoding="utf-8")
