@@ -858,6 +858,14 @@ def test_after_a_no_only_a_request_or_sleep_lets_the_pet_look_again(pet, screen)
     assert pet.brain.pictures == [None, None, "picture 1", None]
 
 
+def test_only_a_request_ends_a_no(pet, screen):
+    popup = "이 팝업 그만 뜨게 하려면 어떻게 해?"  # Not a no itself, but it closes the eyes.
+    for text in ("모모야, 화면 보지 마", popup, "화면 봐 줘", popup):
+        pet.ears.heard.emit(text, "ko")
+        answer(pet)
+    assert pet.brain.may_look == [False, False, False, True]
+
+
 def test_stopping_from_the_menu_also_holds_for_the_next_sentence(pet, screen):
     pet.ears.heard.emit("모모야, 화면 봐 줘", "ko")
     pet._stop_looking.trigger()
