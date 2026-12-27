@@ -157,6 +157,7 @@ class Watcher(QObject):
     def forget(self) -> None:
         """Delete everything that was recorded. Raises OSError when a file cannot be deleted."""
         self._pending.clear()
+        self._back = self._facts = None  # The facts come from what is deleted now.
         activity.delete_all()
 
     def _write(self, begun: datetime, records: list[dict]) -> bool:

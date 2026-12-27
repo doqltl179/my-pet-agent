@@ -71,11 +71,12 @@ def in_front() -> Seen | None:
 
 def seen(path: str, title: str) -> Seen:
     app = PureWindowsPath(path).stem
-    browser, private = app.lower() in BROWSERS, bool(PRIVATE.search(title))
+    browser, tells = app.lower() in BROWSERS, app.lower() in TELLS_PRIVATE
+    private = bool(PRIVATE.search(title))
     kind = "game" if is_game(path) else "other"
-    if browser and not private and YOUTUBE.search(title):
+    if browser and YOUTUBE.search(title) and not (tells and private):
         kind = "youtube"
-    if private or (browser and app.lower() not in TELLS_PRIVATE):
+    if private or (browser and not tells):
         title = ""
     tidy = COUNTER.sub("", _printable(title))[:TITLE_LETTERS].strip()
     return Seen(_printable(app), tidy, kind)

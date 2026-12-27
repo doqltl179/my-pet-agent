@@ -62,7 +62,7 @@ def test_titles_are_tidied_and_private_ones_dropped(title, kept):
 def test_no_titles_from_browsers_whose_private_windows_look_like_others(browser):
     path = rf"C:\Apps\{browser}.exe"
     assert senses.seen(path, "비밀 - Chrome") == Seen(browser, "", "other")
-    assert senses.seen(path, "고양이 - YouTube - Chrome") == Seen(browser, "", "youtube")
+    assert senses.seen(path, "시크릿 가든 OST - YouTube - Chrome") == Seen(browser, "", "youtube")
 
 
 @pytest.mark.parametrize(

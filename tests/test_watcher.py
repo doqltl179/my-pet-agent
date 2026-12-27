@@ -329,6 +329,18 @@ def test_deleting_also_drops_what_is_not_written_yet(day, tmp_path):
     assert list((tmp_path / "activity").iterdir()) == []
 
 
+def test_nothing_is_suggested_from_deleted_records(day):
+    day.takes = False
+    day.do(WORK, hours=2)
+    day.do(None, minutes=40)
+    day.do(WORK, minutes=2)
+    assert day.kinds[-1] == FREE
+    count = len(day.moments)
+    day.watcher.forget()
+    day.do(WORK, minutes=3)
+    assert len(day.moments) == count
+
+
 def test_turning_it_off_keeps_what_was_seen_and_ends_it(day):
     day.do(WORK, minutes=2)
     settings.turn("record", False)
