@@ -90,6 +90,27 @@ def test_a_small_monitor_over_the_head_tells_that_the_pet_looks_at_the_screen(pe
     assert screen_blue() == 0
 
 
+def test_a_magnifying_glass_tells_that_the_pet_searches_the_web(pet, clock):
+    def handle():
+        image = draw(pet)
+        found = [
+            x
+            for x in range(pet.width())
+            for y in range(pet.height())
+            if image.pixelColor(x, y).name() == "#f2b04c"
+        ]
+        return sum(found) / len(found) if found else 0
+
+    pet.set_mood("thinking")
+    assert handle() == 0
+    pet.set_mood("searching")
+    places = []
+    for _ in range(60):
+        clock[0] += FRAME
+        places.append(handle())
+    assert max(places) - min(places) > 25  # It goes from one eye to the other.
+
+
 def test_the_bubble_stays_clear_of_the_pet(pet):
     image = draw(pet)
     top = next(
@@ -136,7 +157,7 @@ def test_less_motion_keeps_the_body_still(pet, clock, monkeypatch):
     monkeypatch.setattr(pet_window, "wants_less_motion", lambda: True)
     pet.hop()
     seen = []
-    for mood in ("idle", "dozing", "resting", "listening", "thinking", "looking"):
+    for mood in ("idle", "dozing", "resting", "listening", "thinking", "looking", "searching"):
         pet.set_mood(mood)
         first = draw(pet)
         clock[0] += 0.7

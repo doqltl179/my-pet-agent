@@ -21,6 +21,9 @@ GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
 HOW_TO_CALL = {"ko": f"{NAME}야", "ja": "モモちゃん(모모짱)"}
 LISTENING = {"auto": "한국어와 일본어로", "ko": "한국어로", "ja": "일본어로"}
 LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
+SEARCH = {"ko": "찾아볼게!", "ja": "調べてみるね！"}  # Said at once, because a search takes a while.
+SEARCHING = {"ko": "찾아보는 중이야…", "ja": "調べてるよ…"}
+QUERY_LETTERS = 60
 MEMO = {"ko": "메모", "ja": "メモ"}
 MEMO_FAILED = {"ko": "메모를 저장하지 못했어.", "ja": "メモを保存できなかったよ。"}
 NOT_SAVED = {"ko": "저장 안 된 이유", "ja": "保存できなかった理由"}
@@ -55,6 +58,8 @@ class Pet(QObject):
         self._ears_ready = self._voice_ready = self._greeted = False
         self._ears_news_waits = False
         self._watching = False  # It may look at the screen. Only a request turns this on.
+        self._searching = False  # Claude searches the web for the answer.
+        self._unsaid = 0  # Sentences the voice was given and has not finished.
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
         self._progress = GETTING_READY
@@ -81,6 +86,7 @@ class Pet(QObject):
         self.ears.failed.connect(self._on_ears_failed)
         self.brain.answered.connect(self._on_answered)
         self.brain.noted.connect(self._on_noted)
+        self.brain.searching.connect(self._on_searching)
         self.brain.failed.connect(self._on_brain_failed)
         self.brain.locked_out.connect(self._on_brain_locked_out)
         self.voice.event.connect(self._on_voice)
@@ -183,6 +189,7 @@ class Pet(QObject):
 
     def _stop_voice(self) -> None:
         self._voice_ready = False
+        self._unsaid = 0
         self.voice.stop()
         if self._loading.pop("voice", None) and self.bubble.text == self._progress:
             # This download has stopped, so its numbers must not stay on the screen.
@@ -217,6 +224,7 @@ class Pet(QObject):
 
     def _set_state(self, state: str) -> None:
         self.state = state
+        self._searching = False
         self._refresh()
 
     def _may_listen(self) -> bool:
@@ -225,7 +233,9 @@ class Pet(QObject):
 
     def _refresh(self) -> None:
         """Match the microphone and the pet's face to the state, the menu and the settings window."""
-        if self.state == "thinking" and self._watching:
+        if self._searching:
+            mood = "searching"
+        elif self.state == "thinking" and self._watching:
             mood = "looking"
         elif self.state in ("thinking", "talking"):
             mood = self.state
@@ -236,7 +246,7 @@ class Pet(QObject):
         else:
             mood = "idle" if self._greeted and self._ears_ready else "sleeping"
         self.window.set_mood(mood)
-        if mood in ("thinking", "looking", "talking", "resting"):
+        if mood in ("thinking", "looking", "searching", "talking", "resting"):
             self.ears.cover()
         else:
             self.ears.uncover()
@@ -297,6 +307,17 @@ class Pet(QObject):
         if not on:
             self.brain.forget_picture()
 
+    def _on_searching(self, words: str) -> None:
+        if self.state != "thinking":
+            return
+        language = self.ears.language
+        if self._voice_ready and not self._searching:
+            self._say(SEARCH[language])
+        self._searching = True
+        self._refresh()
+        shown = words if len(words) <= QUERY_LETTERS else words[:QUERY_LETTERS] + "…"
+        self.bubble.say(f"{SEARCHING[language]}\n{shown}", aloud=self._voice_ready)
+
     def _on_answered(self, text: str) -> None:
         self._brain_problem = None
         self._reply(text)
@@ -317,9 +338,13 @@ class Pet(QObject):
         self._answer, self._memo = text, memo
         self._set_state("talking")
         if self._voice_ready:
-            self.voice.send(text)
+            self._say(text)
         else:
             self._show_only()
+
+    def _say(self, text: str) -> None:
+        self._unsaid += 1
+        self.voice.send(text)
 
     def _show_only(self) -> None:
         self.window.set_mouth(0)
@@ -335,13 +360,16 @@ class Pet(QObject):
             if self._greeted and self.bubble.text == GETTING_READY:  # It was downloaded again.
                 self.bubble.say(VOICE_IS_BACK, reading_seconds(VOICE_IS_BACK))
             self._say_hello()
-        elif name == "started" and self.state == "talking":
+        elif name == "started" and self.state == "talking" and self._unsaid == 1:
             self.bubble.say(self._answer + self._memo, aloud=True)
         elif name == "loading":
             self._on_loading("voice", *value)
         elif name == "level":
             self.window.set_mouth(value)
-        elif name == "finished" and self.state == "talking":
+        elif name == "finished":
+            self._unsaid -= 1
+            if self.state != "talking" or self._unsaid:  # "찾아볼게!" ended, and the answer comes next.
+                return
             shown = self._answer + self._memo
             reading = reading_seconds(shown) if self._memo else 0  # The voice did not read the memo.
             if self.bubble.text == shown:
@@ -352,6 +380,7 @@ class Pet(QObject):
             self._listen_again.start(max(wait, ECHO_MS))
         elif name == "failed":
             self._voice_ready = False
+            self._unsaid = 0
             self._voice_problem = str(value)
             self._loading.pop("voice", None)
             if self.state == "talking":
@@ -430,7 +459,7 @@ class Pet(QObject):
 
     def _stop_conversation(self) -> None:
         """Stop waiting for more, but let an answer that is on its way finish."""
-        if self.state == "thinking" and self._watching:
+        if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
         if self.state == "open":
