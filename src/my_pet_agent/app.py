@@ -182,7 +182,11 @@ class Pet(QObject):
 
     def _how_to_call(self) -> str:
         # In Japanese a bare name is short enough to be missed more often.
-        return self._names["ko"] if self.ears.language == "ko" else f"{self._names['ja']}ちゃん"
+        return (
+            self._names["ko"]
+            if self.ears.language == "ko"
+            else f"{self._names['ja'].removesuffix('ちゃん')}ちゃん"
+        )
 
     def _on_ears_failed(self, reason: str) -> None:
         self._listening.setChecked(False)
@@ -419,6 +423,7 @@ class Pet(QObject):
 
     def _on_brain_locked_out(self, reason: str) -> None:
         self._brain_problem = reason
+        self._rename_after_answer = False  # The next conversation is a new one anyway.
         self._rest()
         self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 
@@ -486,7 +491,10 @@ class Pet(QObject):
                 self.bubble.say(GETTING_READY, LOADING_PAUSE_SECONDS)
         if name_problems:  # The window is gone, and the user may be calling the new name already.
             problem = " ".join(["이름을 바꾸지 못했어.", *name_problems.values()])
-            self.bubble.say(problem, reading_seconds(problem))
+            if self.state == "idle":
+                self.bubble.say(problem, reading_seconds(problem))
+            else:  # The bubble holds an answer.
+                self.tray.showMessage(self._names["ko"], problem)
 
     def _rename(self) -> None:
         self._names = settings.names()

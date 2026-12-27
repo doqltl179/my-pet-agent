@@ -1023,6 +1023,17 @@ def test_a_name_that_was_not_kept_is_told_after_the_window_is_gone(pet):
     assert is_call("チョコ、おはよう。")
 
 
+def test_a_name_that_was_not_kept_does_not_cover_an_answer(pet, monkeypatch):
+    told = []
+    monkeypatch.setattr(pet.tray, "showMessage", lambda title, text: told.append(text))
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    pet.brain.answered.emit("응, 봤어.")
+    pet.voice.event.emit("started", None)
+    pet._on_settings_closed({"ko": "한국어 이름은 한글 2~6글자로 적어 주세요."})
+    assert pet.bubble.text == "응, 봤어."
+    assert told == ["이름을 바꾸지 못했어. 한국어 이름은 한글 2~6글자로 적어 주세요."]
+
+
 def test_the_same_names_change_nothing(pet):
     pet._open_settings()
     pet.settings.close()
@@ -1040,6 +1051,22 @@ def test_a_new_name_does_not_lose_an_answer(pet):
     pet.ears.heard.emit("초코, 네 이름이 뭐야?", "ko")
     answer(pet)
     assert pet.brain.started == 2
+
+
+def test_a_new_name_is_not_applied_twice_after_a_sign_in_problem(pet):
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    settings.choose_name("ko", "초코")
+    pet._on_settings_closed({})
+    pet.brain.locked_out.emit("로그인되어 있지 않아.")
+    pet.ears.heard.emit("초코, 뭐 해?", "ko")
+    answer(pet)
+    assert pet.brain.started == 1  # The answer is already from a conversation with the new name.
+
+
+def test_the_way_to_call_has_one_chan(new_pet):
+    new_pet._names["ja"] = "桜ちゃん"
+    new_pet.ears.language = "ja"
+    assert new_pet._how_to_call() == "桜ちゃん"
 
 
 def test_the_new_name_also_works_while_not_listening(pet):
