@@ -1,7 +1,10 @@
+import contextlib
 import io
 import json
 import subprocess
+import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -75,3 +78,36 @@ def test_a_picture_goes_only_with_its_own_question(picture, monkeypatch):
     assert [part["source"]["data"] for part in pictures] == ([picture] if picture else [])
     assert text["text"].endswith("] 화면에 이건 뭐야?")
     assert (NO_PICTURE in text["text"]) == (picture is None)
+
+
+def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
+    brain = Brain("모모")
+    brain._chat, process = object(), SimpleNamespace(stdin=io.StringIO())
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain.ask("화면 봐 줘", "ko", "cGljdHVyZQ==")  # Claude Code is still starting.
+    brain.forget_picture()
+    brain._on_opened(brain._chat, process)
+    brain._too_long.stop()
+    assert "화면 봐 줘" in process.stdin.getvalue()
+    assert "cGljdHVyZQ==" not in process.stdin.getvalue()
+
+
+def test_closing_does_not_wait_for_a_picture_nobody_reads():
+    deaf = [sys.executable, "-c", "import time; time.sleep(20)"]
+    chat = subprocess.Popen(deaf, stdin=subprocess.PIPE, encoding="utf-8")
+
+    def write():
+        with contextlib.suppress(OSError, ValueError):
+            chat.stdin.write("x" * 1_000_000)
+            chat.stdin.flush()
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    writer.join(0.5)
+    assert writer.is_alive()  # The pipe is full.
+    began = time.monotonic()
+    claude_code.close_chat(chat)
+    assert time.monotonic() - began < 1
+    chat.wait(5)
+    writer.join(5)
+    assert not writer.is_alive()

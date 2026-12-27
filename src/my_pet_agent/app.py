@@ -85,6 +85,8 @@ class Pet(QObject):
         self._listening = self.menu.addAction("듣기", self._toggle_listening)
         self._listening.setCheckable(True)
         self._listening.setChecked(True)
+        self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
+        self._stop_looking.setEnabled(False)
         self.menu.addSeparator()
         self.menu.addAction("종료", QApplication.quit)
         self.window.menu_wanted.connect(lambda at: self.menu.popup(at))
@@ -240,7 +242,10 @@ class Pet(QObject):
             self._talk_on.start(max(0, int((self._open_until - time.monotonic()) * 1000)))
 
     def _on_heard(self, text: str, language: str) -> None:
-        if self.state not in ("idle", "open") or (self.state == "idle" and not is_call(text)):
+        # A sentence can arrive after the user turned listening off.
+        if not self._may_listen() or self.state not in ("idle", "open"):
+            return
+        if self.state == "idle" and not is_call(text):
             return
         if self.state == "idle":
             self.window.hop()
@@ -274,7 +279,10 @@ class Pet(QObject):
     def _watch(self, on: bool) -> None:
         self._watching = on
         self.window.set_watching(on)
+        self._stop_looking.setEnabled(on)
         self.tray.setToolTip(f"{NAME}: 화면 보기 켜짐" if on else NAME)
+        if not on:
+            self.brain.forget_picture()
 
     def _on_answered(self, text: str) -> None:
         self._brain_problem = None
@@ -386,6 +394,8 @@ class Pet(QObject):
 
     def _stop_conversation(self) -> None:
         """Stop waiting for more, but let an answer that is on its way finish."""
+        if self.state == "thinking" and self._watching:
+            self.bubble.say("…", aloud=True)
         self._watch(False)
         if self.state == "open":
             self._rest()

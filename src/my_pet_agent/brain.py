@@ -12,7 +12,7 @@ from my_pet_agent import claude_code, eyes
 ANSWER_TIMEOUT_MS = 30_000
 # Said with every question: a Korean screen made it answer a Japanese question in Korean.
 ANSWER_IN = {"ko": "한국어로 답하기", "ja": "日本語で答える"}
-NO_PICTURE = "화면 안 보임"
+NO_PICTURE = "지금은 화면을 못 봐"  # Worded so that it sounds right even when the pet repeats it.
 CUT_OFF = "Claude와 연결이 끊겼어. 다시 불러 줄래?"
 
 PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "モモ"야.
@@ -69,25 +69,15 @@ class Brain(QObject):
         """Ask for an answer. `picture` is the screen as a base64 JPEG when the pet may look at it."""
         if self._chat is None:
             self.start()
-        now = datetime.now()
-        days, day = ("月火水木金土日", "曜日") if language == "ja" else ("월화수목금토일", "요일")
-        about = [f"{now:%Y-%m-%d} {days[now.weekday()]}{day} {now:%H:%M}", ANSWER_IN[language]]
-        if not picture and eyes.about_the_screen(text):  # Told every time, it brings up the screen by itself.
-            about.append(NO_PICTURE)
-        content = [{"type": "text", "text": f"[{', '.join(about)}] {text}"}]
-        if picture:
-            source = {"type": "base64", "media_type": "image/jpeg", "data": picture}
-            content.insert(0, {"type": "image", "source": source})
-        model = claude_code.MODEL_FOR_PICTURES if picture else claude_code.MODEL
-        choice = {"subtype": "set_model", "model": model}
-        messages = (
-            {"type": "control_request", "request_id": f"model-{model}", "request": choice},
-            {"type": "user", "message": {"role": "user", "content": content}},
-        )
-        self._question = "".join(json.dumps(message, ensure_ascii=False) + "\n" for message in messages)
+        self._question = text, language, picture
         self._too_long.start()
         if self._process is not None:
             self._send()
+
+    def forget_picture(self) -> None:
+        """Do not send a picture that still waits for Claude Code to start."""
+        if self._question is not None and self._process is None:
+            self._question = *self._question[:2], None
 
     def close(self) -> None:
         self._too_long.stop()
@@ -118,12 +108,12 @@ class Brain(QObject):
     def _send(self) -> None:
         # A picture is larger than the pipe, so writing waits until Claude Code reads it.
         threading.Thread(
-            target=self._write, args=(self._chat, self._process, self._question), daemon=True
+            target=self._write, args=(self._chat, self._process, _messages(*self._question)), daemon=True
         ).start()
 
-    def _write(self, chat, process, question: str) -> None:
+    def _write(self, chat, process, messages: str) -> None:
         try:
-            process.stdin.write(question)
+            process.stdin.write(messages)
             process.stdin.flush()
         except (OSError, ValueError):  # ValueError: the conversation was closed meanwhile.
             self._broke.emit(chat, CUT_OFF)
@@ -154,6 +144,26 @@ class Brain(QObject):
         self.close()
         if asked:
             self.failed.emit(reason)
+
+
+def _messages(text: str, language: str, picture: str | None) -> str:
+    """The question for Claude Code, one JSON message per line."""
+    now = datetime.now()
+    days, day = ("月火水木金土日", "曜日") if language == "ja" else ("월화수목금토일", "요일")
+    about = [f"{now:%Y-%m-%d} {days[now.weekday()]}{day} {now:%H:%M}", ANSWER_IN[language]]
+    if not picture and eyes.about_the_screen(text):  # Told every time, it brings up the screen by itself.
+        about.append(NO_PICTURE)
+    content = [{"type": "text", "text": f"[{', '.join(about)}] {text}"}]
+    if picture:
+        source = {"type": "base64", "media_type": "image/jpeg", "data": picture}
+        content.insert(0, {"type": "image", "source": source})
+    model = claude_code.MODEL_FOR_PICTURES if picture else claude_code.MODEL
+    choice = {"subtype": "set_model", "model": model}
+    messages = (
+        {"type": "control_request", "request_id": f"model-{model}", "request": choice},
+        {"type": "user", "message": {"role": "user", "content": content}},
+    )
+    return "".join(json.dumps(message, ensure_ascii=False) + "\n" for message in messages)
 
 
 def speakable(text: str) -> str:

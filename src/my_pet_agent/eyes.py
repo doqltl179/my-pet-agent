@@ -16,15 +16,43 @@ from my_pet_agent.call import plain_letters
 LONGEST_SIDE = 1568  # Pixels. Claude reads normal text at this size, and a larger picture makes it slower.
 NEAREST_MONITOR = 2
 
-# Only a clear request opens the eyes. "화면 보호기", "화면 보고 있는데" and "画面を見てたら" are not one.
-SCREEN = "화면|스크린|画面|すくりーん"
-LOOK = re.compile(
-    "(?:화면|스크린).{0,6}(?:봐|볼래|볼수있|보고(?!있)|보면서|보이|보인|보여|읽어|확인해)"
-    "|(?:画面|すくりーん).{0,6}(?:(?:見|み)(?:て(?!いる|いた|います|いまし|る|た)|える|れる|られる|ながら)|読んで|確認して)"
+SCREEN = "(?:화면|스크린|画面|すくりーん)"
+
+# Only words that ask for it open the eyes. Remarks ("화면 봐서 눈 아파", "画面を見て疲れた"), refusals and
+# questions ("화면 보여?") do not: the pet then says how to ask. Missing a request costs less than a wrong
+# picture.
+_PLEASE = "(?:줘(?!서|도|야)|줄래|줄수있|주세|주라)"
+_TELL = (
+    f"(?:알려|말해|설명해|번역해|해석해|요약해|정리해|확인해|골라|찾아|읽어|답해|도와|가르쳐|추천해){_PLEASE}"
 )
+_KOREAN = (
+    f"{SCREEN}(?:을|도|좀|한번만?|다시|또|잠깐만?|지금|같이|얼른|빨리|여기|이거|이것)*"
+    f"(?:봐(?:{_PLEASE}|봐(?!도|서|야)|이거|이게)|(?:읽어|확인해)(?:{_PLEASE}|봐$|$)"
+    f"|보(?:고|면서)(?!있).{{0,15}}{_TELL})"
+    f"|{SCREEN}에?(?:지금)?뭐가?보(?:여|이니|(?:이는|인)지.{{0,6}}{_TELL})"
+    f"|^(?:.{{0,2}}모모야?)?(?:내|이|지금|이제|그럼|자)*{SCREEN}(?:을|좀|한번)*봐$"
+)
+_KUDASAI = (
+    "(?:$|[ねよ]$|くれ(?:$|る|ない(?!で|から)|ます|ません)|ください|下さい"
+    "|もらえ|もらって|ちょうだい|ほしい|欲しい|みて)"
+)
+_OSHIETE = (
+    f"(?:教えて|言って|説明して|翻訳して|訳して|答えて|読んで|選んで|探して|手伝って|確認して){_KUDASAI}"
+)
+_JAPANESE = (
+    f"{SCREEN}(?:を|も|ちょっと|一度|一回|もう一度|もう一回|また|今|これ|ここ)*"
+    f"(?:[見み]て(?:{_KUDASAI}|(?:こ[れのこ].{{0,10}})?(?:何|なに|なん|どれ|どう|どこ)(?!も))|[見み](?:て|ながら).{{0,12}}{_OSHIETE}"
+    f"|(?:の.{{1,6}}を)?(?:読んで|確認して){_KUDASAI})"
+    f"|{SCREEN}に(?:今)?(?:何|なに)が[見み]える"
+)
+LOOK = re.compile(f"{_KOREAN}|{_JAPANESE}")
+# Generous, and without the word for the screen: closing the eyes by mistake does no harm.
 STOP = re.compile(
-    "(?:화면|스크린).{0,8}(?:보지|그만|안봐|안보|꺼|끄)"
-    "|(?:画面|すくりーん).{0,8}(?:(?:見|み)(?:ない|なくて|るの)|やめて|もういい)"
+    "보지마|보지말|보지않아도|봐주지[마말]|(?:볼|봐줄)필요없|안봐(?:$|도|줘도)|그만[봐보볼]|보면안|보는거(?:그만|싫|하지)"
+    f"|{SCREEN}(?:보기|좀|을|은|이제|그만)*(?:꺼(?:$|줘|도|버)|끄자|끄기|끝$|그만$)"
+    "|[見み](?:ないで(?!しょ|す)|なくて|ちゃ(?:だめ|駄目|いけ)|ては(?:だめ|駄目|いけ)|るな(?![らんの])"
+    "|るの[はを]?(?:もう)?(?:やめ|止め|終わ|おしま|いや|嫌)|て(?:ほしく|欲しく)な)"
+    f"|{SCREEN}[はをも]?(?:もう)?(?:いい(?:$|よ|です)|やめて|止めて|終わり|おしまい|消して|おふ)"
 )
 
 
@@ -37,7 +65,8 @@ def asks_to_stop(text: str) -> bool:
 
 
 def asks_to_look(text: str) -> bool:
-    return LOOK.search(plain_letters(text)) is not None and not asks_to_stop(text)
+    sentences = map(plain_letters, re.split("[.!?。！？]", text))
+    return any(map(LOOK.search, sentences)) and not asks_to_stop(text)
 
 
 def picture() -> str | None:

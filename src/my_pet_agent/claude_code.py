@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from my_pet_agent.settings import HOME
@@ -64,10 +65,15 @@ def open_chat(prompt: str) -> subprocess.Popen:
 
 
 def close_chat(chat: subprocess.Popen) -> None:
-    """End a conversation. Closing its input also ends a Claude Code that runs behind a .cmd launcher."""
-    with contextlib.suppress(OSError):
-        chat.stdin.close()
+    """End a conversation without waiting for it."""
     chat.kill()
+    threading.Thread(target=_close_input, args=(chat,), daemon=True).start()
+
+
+def _close_input(chat: subprocess.Popen) -> None:
+    """This ends a Claude Code that runs behind a .cmd launcher, but first waits for a picture on its way."""
+    with contextlib.suppress(OSError, ValueError):
+        chat.stdin.close()
 
 
 def ask_once(prompt: str, text: str) -> str:

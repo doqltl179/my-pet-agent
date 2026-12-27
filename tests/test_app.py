@@ -40,6 +40,7 @@ class FakeBrain(QObject):
         self.asked = []
         self.languages = []
         self.pictures = []
+        self.forgotten = 0
 
     def start(self):
         pass
@@ -51,6 +52,9 @@ class FakeBrain(QObject):
         self.asked.append(text)
         self.languages.append(language)
         self.pictures.append(picture)
+
+    def forget_picture(self):
+        self.forgotten += 1
 
 
 class FakeWorker(QObject):
@@ -560,3 +564,38 @@ def test_a_screen_that_cannot_be_read_is_not_shown_as_watched(pet, monkeypatch):
     pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
     assert pet.brain.pictures == [None]
     assert not watching_sign(pet)
+
+
+def test_the_menu_ends_looking_without_a_word(pet, screen, monkeypatch):
+    said = []
+    monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text))
+    assert not pet._stop_looking.isEnabled()
+    pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
+    answer(pet)
+    said.clear()
+    pet._stop_looking.trigger()
+    assert said == ["화면 보기 꺼짐"]  # Only the sign disappears, and not everybody sees it.
+    assert not watching_sign(pet)
+    assert not pet._stop_looking.isEnabled()
+    assert pet.state == "idle"  # Otherwise it would answer the screen reader.
+    pet._rest()
+    assert len(said) == 1
+
+
+@pytest.mark.parametrize("closed_by", ["menu", "settings"])
+def test_a_sentence_that_comes_late_is_not_answered(pet, screen, closed_by):
+    if closed_by == "menu":
+        pet._listening.trigger()
+    else:
+        pet._open_settings()
+    pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
+    assert screen == []
+    assert pet.brain.asked == []
+
+
+def test_a_picture_that_waits_is_dropped_when_looking_ends(pet, screen):
+    pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
+    dropped = pet.brain.forgotten
+    pet._stop_looking.trigger()
+    assert pet.brain.forgotten == dropped + 1
+    assert pet.bubble.text == "…"

@@ -122,6 +122,8 @@ class PetWindow(DesktopWindow):
 
     def set_watching(self, on: bool) -> None:
         """Show the sign that tells the user that the pet may look at the screen."""
+        if self._watching and not on:  # The bubble tells when it looks, but nothing else tells the end.
+            announce(self, "화면 보기 꺼짐")
         self._watching = on
         self._describe()
         self.update()
