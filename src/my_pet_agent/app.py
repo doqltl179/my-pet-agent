@@ -8,11 +8,11 @@ from PySide6.QtCore import QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from my_pet_agent import eyes, models, settings
+from my_pet_agent import eyes, memos, models, settings
 from my_pet_agent.brain import Brain
 from my_pet_agent.call import NAME, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
-from my_pet_agent.pet_window import Bubble, PetWindow, screen_reader_running
+from my_pet_agent.pet_window import Bubble, PetWindow, announce, screen_reader_running
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.worker import Worker
@@ -21,6 +21,11 @@ GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
 HOW_TO_CALL = {"ko": f"{NAME}야", "ja": "モモちゃん(모모짱)"}
 LISTENING = {"auto": "한국어와 일본어로", "ko": "한국어로", "ja": "일본어로"}
 LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
+MEMO = {"ko": "메모", "ja": "メモ"}
+MEMO_FAILED = {"ko": "메모를 저장하지 못했어.", "ja": "メモを保存できなかったよ。"}
+NOT_SAVED = {"ko": "저장 안 된 이유", "ja": "保存できなかった理由"}
+MEMO_LINES, MEMO_LETTERS = 8, 200  # The bubble shows the start of a longer memo.
+MEMO_GOES_ON = {"ko": "… 나머지는 '메모 보기'에 있어.", "ja": "… 続きは「메모 보기」にあるよ。"}
 GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
 VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
@@ -55,7 +60,7 @@ class Pet(QObject):
         self._progress = GETTING_READY
         self._told_tenth = -1
         self._told_at = 0.0
-        self._answer = ""
+        self._answer = self._memo = ""  # What it says, and what the bubble shows below that.
         self._open_until = 0.0
 
         self._greet = QTimer(self, singleShot=True, interval=GREETING_WAIT_MS)
@@ -75,6 +80,7 @@ class Pet(QObject):
         self.ears.heard.connect(self._on_heard)
         self.ears.failed.connect(self._on_ears_failed)
         self.brain.answered.connect(self._on_answered)
+        self.brain.noted.connect(self._on_noted)
         self.brain.failed.connect(self._on_brain_failed)
         self.brain.locked_out.connect(self._on_brain_locked_out)
         self.voice.event.connect(self._on_voice)
@@ -89,6 +95,7 @@ class Pet(QObject):
         self._listening.setChecked(True)
         self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
         self._stop_looking.setEnabled(False)
+        self.menu.addAction("메모 보기", self._show_memos)
         self.menu.addSeparator()
         self.menu.addAction("종료", QApplication.quit)
         self.window.menu_wanted.connect(lambda at: self.menu.popup(at))
@@ -294,9 +301,20 @@ class Pet(QObject):
         self._brain_problem = None
         self._reply(text)
 
-    def _reply(self, text: str) -> None:
+    def _on_noted(self, text: str, memo: str) -> None:
+        self._brain_problem = None
+        language = self.ears.language
+        try:
+            memos.save(memo)
+        except OSError as problem:
+            self._reply(MEMO_FAILED[language], f"\n\n{NOT_SAVED[language]}: {problem.strerror or problem}")
+            return
+        start = "\n".join(memo.splitlines()[:MEMO_LINES])[:MEMO_LETTERS].rstrip()
+        self._reply(text, f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}")
+
+    def _reply(self, text: str, memo: str = "") -> None:
         self._talk_on.stop()
-        self._answer = text
+        self._answer, self._memo = text, memo
         self._set_state("talking")
         if self._voice_ready:
             self.voice.send(text)
@@ -305,8 +323,9 @@ class Pet(QObject):
 
     def _show_only(self) -> None:
         self.window.set_mouth(0)
-        reading = reading_seconds(self._answer)
-        self.bubble.say(self._answer, reading + TALK_ON_MS / 1000)
+        shown = self._answer + self._memo
+        reading = reading_seconds(shown)
+        self.bubble.say(shown, reading + TALK_ON_MS / 1000)
         # A screen reader says the text aloud, and the pet must not answer that.
         self._listen_again.start(int(reading * 1000) if screen_reader_running() else ECHO_MS)
 
@@ -317,15 +336,20 @@ class Pet(QObject):
                 self.bubble.say(VOICE_IS_BACK, reading_seconds(VOICE_IS_BACK))
             self._say_hello()
         elif name == "started" and self.state == "talking":
-            self.bubble.say(self._answer, aloud=True)
+            self.bubble.say(self._answer + self._memo, aloud=True)
         elif name == "loading":
             self._on_loading("voice", *value)
         elif name == "level":
             self.window.set_mouth(value)
         elif name == "finished" and self.state == "talking":
-            if self.bubble.text == self._answer:
-                self.bubble.say(self._answer, TALK_ON_MS / 1000, aloud=True)
-            self._listen_again.start(ECHO_MS)
+            shown = self._answer + self._memo
+            reading = reading_seconds(shown) if self._memo else 0  # The voice did not read the memo.
+            if self.bubble.text == shown:
+                self.bubble.say(shown, max(reading, TALK_ON_MS / 1000), aloud=True)
+                if self._memo:
+                    announce(self.bubble, self._memo.strip())
+            wait = int(reading * 1000) if screen_reader_running() else 0
+            self._listen_again.start(max(wait, ECHO_MS))
         elif name == "failed":
             self._voice_ready = False
             self._voice_problem = str(value)
@@ -370,6 +394,12 @@ class Pet(QObject):
         self.settings.show()
         self.settings.raise_()
         self.settings.activateWindow()
+
+    def _show_memos(self) -> None:
+        try:
+            memos.show()
+        except OSError as problem:
+            self.bubble.say(f"메모 폴더를 열지 못했어. {problem.strerror or ''}".strip(), 8)
 
     def _on_settings_closed(self) -> None:
         QTimer.singleShot(ECHO_MS, self._on_settings_gone)

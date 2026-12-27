@@ -12,6 +12,12 @@ CALL = f"(?:{NAME}[야아]?|{NAME_IN_JAPANESE}(?:ちゃん|や)?)"
 KATAKANA_TO_HIRAGANA = {ord(letter): ord(letter) - 0x60 for letter in map(chr, range(0x30A1, 0x30F7))}
 # Shorter sentences sound alike in both languages: "모모!" and "モモ！", or "응" and "うん".
 TELLING_LETTERS = 5
+# How a request ends after its verb ("봐 줘", "見てくれる？"), but not thanks, refusals or stories.
+PLEASE = "(?:줘(?!서|도|야)|줄래|줄수있|주세|주라)"
+KUDASAI = (
+    "(?:$|[ねよ]$|くれ(?:$|る|ない(?!で|から)|ます|ません)|ください|下さい"
+    "|もらえ(?:$|る|ます|ない$)|もらっても?いい|ちょうだい|ほしい|欲しい|みて)"
+)
 
 
 def is_japanese(text: str) -> bool:

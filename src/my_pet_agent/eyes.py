@@ -11,7 +11,8 @@ from ctypes import wintypes
 from PySide6.QtCore import QBuffer, Qt
 from PySide6.QtGui import QGuiApplication, QPixmap, QScreen
 
-from my_pet_agent.call import plain_letters
+from my_pet_agent import memos
+from my_pet_agent.call import KUDASAI, PLEASE, plain_letters
 
 LONGEST_SIDE = 1568  # Pixels. Claude reads normal text at this size, and a larger picture makes it slower.
 NEAREST_MONITOR = 2
@@ -21,28 +22,32 @@ SCREEN = "(?:화면|스크린|画面|すくりーん)"
 # Only words that ask for it open the eyes. Remarks ("화면 봐서 눈 아파", "画面を見て疲れた"), refusals and
 # questions ("화면 보여?") do not: the pet then says how to ask. Missing a request costs less than a wrong
 # picture.
-_PLEASE = "(?:줘(?!서|도|야)|줄래|줄수있|주세|주라)"
+# "화면에 메모해 줘" means a note on the screen, and "화면의 밝기 낮추기" or "疲れたって" is the memo itself.
+_NOT_ITSELF = "(?!밝기|크기|수리|청소|교체|설정|해상도|明るさ|大きさ|修理|掃除|交換|設定)"
+_MEMO = "(?:[메매][모무]|적어|기록|めも|書|記録)"
 _TELL = (
-    f"(?:알려|말해|설명해|번역해|해석해|요약해|정리해|확인해|골라|찾아|읽어|답해|도와|가르쳐|추천해){_PLEASE}"
+    f"(?:알려|말해|설명해|번역해|해석해|요약해|정리해|확인해|골라|찾아|읽어|답해|도와|가르쳐|추천해){PLEASE}"
 )
 _KOREAN = (
     f"{SCREEN}(?:을|도|좀|한번만?|다시|또|잠깐만?|지금|같이|얼른|빨리|여기|이거|이것)*"
-    f"(?:봐(?:{_PLEASE}|봐(?!도|서|야)|이거|이게)|(?:읽어|확인해)(?:{_PLEASE}|봐$|$)"
+    f"(?:봐(?:{PLEASE}|봐(?!도|서|야)|이거|이게)|(?:읽어|확인해)(?:{PLEASE}|봐$|$)"
     f"|보(?:고|면서)(?!있).{{0,15}}{_TELL})"
     f"|{SCREEN}에?(?:지금)?뭐가?보(?:여(?:요?$|.{{0,6}}{_TELL})|이니|(?:이는|인)지.{{0,6}}{_TELL})"
+    f"|{SCREEN}(?:을|도|좀|내용)*{memos.KOREAN}"
+    f"|{SCREEN}(?:(?:속|위|안)?에(?:지금)?(?:있는|보이는|나온|나오는|나와있는|뜬|떠있는|적힌|적혀있는|써있는|쓰인)"
+    f"|(?:의|에서|속){_NOT_ITSELF}|보(?:고|면서)(?!있))(?:(?!말고|빼고|(?:[다라]고|기){_MEMO}).){{0,25}}{memos.KOREAN}"
     f"|^(?:.{{0,2}}모모야?)?(?:내|이|지금|이제|그럼|자)*{SCREEN}(?:을|좀|한번)*봐$"
 )
-_KUDASAI = (
-    "(?:$|[ねよ]$|くれ(?:$|る|ない(?!で|から)|ます|ません)|ください|下さい"
-    "|もらえ(?:$|る|ます|ない$)|もらっても?いい|ちょうだい|ほしい|欲しい|みて)"
-)
 _OSHIETE = (
-    f"(?:教えて|言って|説明して|翻訳して|訳して|答えて|読んで|選んで|探して|手伝って|確認して){_KUDASAI}"
+    f"(?:教えて|言って|説明して|翻訳して|訳して|答えて|読んで|選んで|探して|手伝って|確認して){KUDASAI}"
 )
 _JAPANESE = (
     f"{SCREEN}(?:を|も|ちょっと|一度|一回|もう一度|もう一回|また|今|これ|ここ)*"
-    f"(?:[見み]て(?:{_KUDASAI}|(?:こ[れのこ].{{0,10}})?(?:何|なに|なん|どれ|どう|どこ)(?!も))|[見み](?:て|ながら).{{0,12}}{_OSHIETE}"
-    f"|(?:の.{{1,6}}を)?(?:読んで|確認して){_KUDASAI})"
+    f"(?:[見み]て(?:{KUDASAI}|(?:こ[れのこ].{{0,10}})?(?:何|なに|なん|どれ|どう|どこ)(?!も))|[見み](?:て|ながら).{{0,12}}{_OSHIETE}"
+    f"|(?:の.{{1,6}}を)?(?:読んで|確認して){KUDASAI}"
+    f"|(?:を|も)?{memos.JAPANESE}"
+    "|(?:に(?:今)?(?:ある|出て(?:る|いる)|出た|[見み]え(?:て|てい)?る|映って(?:る|いる)|書いてある|書かれ|表示され)"
+    f"|の{_NOT_ITSELF}|を[見み](?:て|ながら))(?:(?!じゃなく|(?:って|と){_MEMO}).){{0,25}}{memos.JAPANESE})"
     f"|{SCREEN}に(?:今)?(?:何|なに)が[見み]える(?:の?$|か.{{0,4}}{_OSHIETE})"
 )
 LOOK = re.compile(f"{_KOREAN}|{_JAPANESE}")
