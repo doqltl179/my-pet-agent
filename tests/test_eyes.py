@@ -23,6 +23,8 @@ from my_pet_agent import eyes
         "화면 좀 읽어 줘",
         "화면 봐 줘, 이거 끄는 버튼 어디야?",
         "スクリーン見て",
+        "옆 모니터 봐 줘",
+        "モニター見て",
         "モモちゃん、画面を見て。何を買えばいい？",
         "画面見てくれる？",
         "ねえ、モモちゃん画面を見て、これはどういう意味？",
@@ -71,6 +73,9 @@ def test_other_talk_does_not_open_the_eyes(text):
     "text",
     [
         "화면 보지 마",
+        "오른쪽 모니터는 됐어",
+        "옆 모니터는 싫어",
+        "もうモニターはいいよ",
         "이제 화면 그만 봐",
         "이제 그만 봐",
         "그만 좀 봐",
@@ -135,6 +140,14 @@ def test_a_question_does_not_close_the_eyes(text):
         "もう一つのモニターを見て",
         "サブモニター見て",
         "2番目の画面見て",
+        "둘째 모니터 봐 줘",
+        "2번째 모니터에 뭐 있어?",
+        "모니터 2 봐 줘",
+        "저쪽 모니터 봐 줘",
+        "오른쪽 디스플레이 봐 줘",
+        "二つ目のモニター見て",
+        "2枚目のモニターには何がある？",
+        "右のほうの画面見て",
     ],
 )
 def test_the_user_can_say_which_monitor_to_look_at(text):
@@ -142,7 +155,17 @@ def test_the_user_can_say_which_monitor_to_look_at(text):
 
 
 @pytest.mark.parametrize(
-    "text", ["화면 봐 줘", "모니터 봐 줘", "오른쪽에 이거 뭐야?", "画面見て", "横にあるのは何？"]
+    "text",
+    [
+        "화면 봐 줘",
+        "모니터 봐 줘",
+        "오른쪽에 이거 뭐야?",
+        "자주 화면이 꺼져",
+        "모니터 2개 쓰는데 이거 왜 이래?",
+        "모니터 27인치 어때?",
+        "画面見て",
+        "横にあるのは何？",
+    ],
 )
 def test_most_words_leave_the_monitor_open(text):
     assert not eyes.names_a_monitor(text)
@@ -184,6 +207,21 @@ def test_claude_is_told_where_the_monitors_are(monkeypatch):
 def test_a_scaled_monitor_is_found_on_the_right_side(monkeypatch, corner, place):
     main = FakeScreen(area=(0, 0, 1280, 720), scale=2.0)  # Qt makes the size smaller, but not the corners.
     plug_in(monkeypatch, main, FakeScreen(area=(*corner, 1920, 1080)))
+    assert eyes.side(1, "ko") == place
+
+
+@pytest.mark.parametrize(
+    ("corner", "size", "place"),
+    [
+        ((2560, 0), (1920, 1080), "오른쪽"),
+        ((-1920, 0), (1920, 1080), "왼쪽"),
+        ((0, 1600), (1920, 1080), "아래쪽"),
+        ((300, -1080), (1920, 1080), "위쪽"),
+    ],
+)
+def test_rounded_sizes_do_not_move_a_monitor(monkeypatch, corner, size, place):
+    main = FakeScreen(area=(0, 0, 1707, 1067), scale=1.5)  # 2560 x 1600, and one pixel more when scaled back.
+    plug_in(monkeypatch, main, FakeScreen(area=(*corner, *size)))
     assert eyes.side(1, "ko") == place
 
 

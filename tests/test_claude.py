@@ -146,6 +146,16 @@ def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
     assert "cGljdHVyZQ==" not in process.stdin.getvalue()
 
 
+def test_a_picture_is_not_sent_again_after_the_user_ended_looking(searcher):
+    searcher.try_to_ask("이거 얼마야?")
+    searcher._question = replace(searcher._question, picture="cGljdHVyZQ==")
+    searcher.use(query="가격")
+    searcher.forget_picture()
+    searcher._on_replied(searcher._chat, "<look>")
+    (text,) = searcher.told()[-1]["message"]["content"]
+    assert NO_PICTURE in text["text"]
+
+
 @pytest.fixture
 def talk(monkeypatch):
     """Ask, answer as Claude would, and return what came of the answer: words and wishes, or "look"."""
@@ -204,6 +214,10 @@ def test_claude_gets_the_picture_it_wants_to_see(talk, wish):
         ("<LOOK 2/>", "look 2"),
         ('<look monitor="2">', "look 2"),
         ("<look> 2번 </look>", "look 2"),
+        ("<look>2번 오른쪽</look>", "look 2"),
+        ("<look>모니터 2</look>", "look 2"),
+        ("<look2>", "look 2"),
+        ("<look>오른쪽</look>", "look"),
         ("<look></look>", "look"),
         ("<look> 2개 있어.", "look"),
     ],
@@ -213,6 +227,17 @@ def test_claude_can_say_which_monitor_it_wants_to_see(talk, wish, came):
     talk.brain._question = replace(talk.brain._question, picture="cGljdHVyZQ==", may_look=False)
     talk.brain._on_replied(talk.brain._chat, f"고양이! {wish}")
     assert talk.came == [("고양이! 2개 있어." if "개" in wish else "고양이!", None)]
+
+
+def test_a_look_that_claude_only_reads_out_is_not_done(talk):
+    def answer(raw):
+        talk.brain.ask(Question("뭐라고 쓰여 있어?", "ko", "cGljdHVyZQ==", may_look=True))
+        talk.brain._on_replied(talk.brain._chat, raw)
+        return talk.came.pop()
+
+    talk.brain._process = SimpleNamespace(stdin=io.StringIO())
+    assert answer('"비밀번호는 <look>2</look>"라고 쓰여 있어.') == ('"비밀번호는 "라고 쓰여 있어.', None)
+    assert answer("\n<look>2</look>\n") == "look 2"
 
 
 def test_claude_can_look_at_one_monitor_after_the_other(talk):
@@ -237,7 +262,7 @@ def test_claude_can_look_at_one_monitor_after_the_other(talk):
 def test_claude_answers_without_the_picture_when_there_is_none(talk):
     assert talk("이거 왜 안 되지?", "<look>") == "look"
     talk.brain._process.stdin = io.StringIO()
-    talk.brain.show(None)
+    talk.brain.refuse_to_show()
     assert NO_PICTURE in talk.brain._process.stdin.getvalue()
     talk.came.clear()
     assert talk("보지 말고 말해 줘", "<look>", may_look=False)[0] not in ("", "look")

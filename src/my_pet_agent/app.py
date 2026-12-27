@@ -156,6 +156,7 @@ class Pet(QObject):
         self._ears_news_waits = False
         self._watching = False  # It sees the screen with every question until it falls asleep.
         self._monitor = 0  # The one it sees then: the main one until Claude chooses another.
+        self._monitors = []  # What it was chosen from.
         self._seen: set[int] = set()  # The monitors Claude has seen for this question.
         self._may_look = True  # Claude may ask for the screen. A no lasts until a request or sleep.
         self._searching = False  # Claude searches the web for the answer.
@@ -470,7 +471,7 @@ class Pet(QObject):
             self._may_look = True
         if self._may_look and eyes.names_a_monitor(text) and len(eyes.monitors()) > 1:
             return None  # Claude chooses the monitor first, so no other one is sent.
-        if self._monitor >= len(eyes.monitors()):  # It was unplugged.
+        if self._monitors != eyes.monitors():  # One came or went, so the number may mean another one.
             self._monitor = 0
         picture = eyes.picture(self._monitor) if self._watching else None
         if picture is None:
@@ -479,18 +480,19 @@ class Pet(QObject):
 
     def _on_wants_to_look(self, number: int) -> None:
         """Claude found that it cannot answer without the screen, or without another monitor."""
-        monitor = number - 1 if 0 < number <= len(eyes.monitors()) else 0
-        picture = eyes.picture(monitor) if self._may_look else None
+        monitors = eyes.monitors()
+        monitor = number - 1 if 0 < number <= len(monitors) else 0
+        may_look = self._may_look and monitor not in self._seen
+        picture = eyes.picture(monitor) if may_look else None
         if picture is None:
-            self.brain.show(None)
+            self.brain.refuse_to_show()
             return
-        self._monitor = monitor
+        self._monitor, self._monitors = monitor, monitors
         self._watch(True)
         self._refresh()
         self._say_it_looks()
-        more = monitor not in self._seen  # Otherwise it could ask for the same ones forever.
         self._seen.add(monitor)
-        self.brain.show(picture, eyes.for_claude(monitor), more and self._sees_more())
+        self.brain.show(picture, eyes.for_claude(monitor), self._sees_more())
 
     def _sees_more(self) -> bool:
         return len(self._seen) < len(eyes.monitors())

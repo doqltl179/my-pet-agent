@@ -20,7 +20,7 @@ SIDES = {
     "below": {"ko": "아래쪽", "ja": "下"},
 }
 
-SCREEN = "(?:화면|스크린|画面|すくりーん)"
+SCREEN = "(?:화면|스크린|모니터|디스플레이|画面|すくりーん|もにたー?|でぃすぷれい)"
 
 # These words open the eyes at once. For all others Claude says whether it needs to see the screen, which
 # takes longer. So remarks ("화면 봐서 눈 아파", "画面を見て疲れた") and refusals must not count as a request.
@@ -46,9 +46,10 @@ _JAPANESE = (
 LOOK = re.compile(f"{_KOREAN}|{_JAPANESE}")
 # Then no picture is taken before Claude has said which one it needs.
 WHICH = re.compile(
-    "(?:옆|다른|왼|오른|위|아래|윗|아랫|메인|주|보조|서브|반대|첫번째|두번째|세번째|[1-9]번)(?:쪽|편)?(?:에있는|의)?(?:화면|모니터|스크린)"
-    "|(?:隣|となり|横|別|他|ほか|左|右|上|下|めいん|さぶ|反対|もう[一1]つ|もう片方|[一二三1-9]番目?)(?:側|がわ)?の?"
-    "(?:画面|もにた|すくりーん)"
+    "(?:옆|다른|왼|오른|위|아래|윗|아랫|저쪽|메인|보조|서브|반대|첫번?째|두번째|둘째|세번째|셋째|[1-9]번째?)(?:쪽|편)?(?:에있는|의)?"
+    f"{SCREEN}|모니터[1-9](?![0-9개대])"
+    "|(?:隣|となり|横|別|他|ほか|左|右|上|下|めいん|さぶ|反対|もう[一1]つ|もう片方|[一二三1-9](?:つ目|番目?|[枚台]目))"
+    f"(?:側|がわ|のほう|の方)?の?{SCREEN}"
 )
 # The user clearly does not want the pet to look, so Claude may not ask for the screen either.
 _REFUSE = (
@@ -99,7 +100,9 @@ def side(monitor: int, language: str) -> str:
     if not 0 < monitor < len(screens):
         return SIDES["main"][language]
     main, other = map(_place, (screens[0], screens[monitor]))
-    if other.right() < main.left() or other.left() > main.right():
+    beside = max(other.left() - main.right(), main.left() - other.right())
+    # Rounded sizes may overlap by a pixel, so the wider gap decides.
+    if beside >= max(other.top() - main.bottom(), main.top() - other.bottom()):
         return SIDES["left" if other.left() < main.left() else "right"][language]
     return SIDES["above" if other.top() < main.top() else "below"][language]
 

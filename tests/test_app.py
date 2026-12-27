@@ -89,6 +89,9 @@ class FakeBrain(QObject):
         self.monitors.append(monitors)
         self.may_look.append(may_look)
 
+    def refuse_to_show(self):
+        self.shown.append(None)
+
     def forget_picture(self):
         self.forgotten += 1
 
@@ -1008,8 +1011,8 @@ def test_no_other_monitor_is_sent_when_the_user_names_one(pet, screen, monkeypat
     assert pet.brain.monitors == ["1번 메인, 2번 왼쪽, 3번 오른쪽"]
     pet.brain.wants_to_look.emit(3)
     assert (screen, pet.brain.may_look[-1]) == (["picture 1 of monitor 3"], True)
-    pet.brain.wants_to_look.emit(3)  # The same again, so it may not ask any more.
-    assert not pet.brain.may_look[-1]
+    pet.brain.wants_to_look.emit(3)  # It has this picture already.
+    assert (len(screen), pet.brain.shown[-1]) == (1, None)
 
 
 def test_the_only_monitor_is_seen_at_once_whatever_it_is_called(pet, screen):
@@ -1037,13 +1040,23 @@ def test_a_monitor_can_be_unplugged_while_the_pet_looks_at_it(pet, screen, monke
     assert pet.bubble.text == app.LOOKING["ko"]
 
 
+def test_the_pet_never_moves_on_to_a_monitor_nobody_chose(pet, screen, monkeypatch):
+    plug_in(monkeypatch, (0, 0), (-2560, 0), (2560, 0))
+    pet.ears.heard.emit("모모, 이거 왜 안 되지?", "ko")
+    pet.brain.wants_to_look.emit(2)
+    answer(pet)
+    plug_in(monkeypatch, (0, 0), (2560, 0))  # Now the right one is the second.
+    pet.ears.heard.emit("그럼 이건?", "ko")
+    assert pet.brain.pictures[-1] == "picture 2"
+
+
 def test_a_no_holds_for_every_monitor(pet, screen, monkeypatch):
     plug_in(monkeypatch, (0, 0), (2560, 0))
     pet.ears.heard.emit("모모, 화면 보지 마", "ko")
     answer(pet)
     pet.ears.heard.emit("옆 모니터에 뭐 있어?", "ko")
     pet.brain.wants_to_look.emit(2)
-    assert (screen, pet.brain.may_look, pet.brain.shown) == ([], [False, False, False], [None])
+    assert (screen, pet.brain.may_look, pet.brain.shown) == ([], [False, False], [None])
 
 
 def test_after_a_no_only_a_request_or_sleep_lets_the_pet_look_again(pet, screen):
@@ -1057,7 +1070,7 @@ def test_after_a_no_only_a_request_or_sleep_lets_the_pet_look_again(pet, screen)
     answer(pet)
     pet._stop_looking.trigger()  # It is awake, so this sends it to sleep.
     pet.ears.heard.emit("모모야, 이건 왜 그래?", "ko")
-    assert pet.brain.may_look == [False, False, False, False, True]  # The second is of `show`.
+    assert pet.brain.may_look == [False, False, False, True]
     assert pet.brain.pictures == [None, None, "picture 1", None]
 
 

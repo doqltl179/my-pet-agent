@@ -35,7 +35,9 @@ FIRST_WORDS = "먼저 말 걸기"
 RECORDING = {True: "활동 기록 켜짐", False: "활동 기록 꺼짐"}
 # Claude answers this when it needs to see the screen, maybe with the number of a monitor.
 LOOK = re.compile(
-    r"<[ /]*look\b[^<>\d]*(\d{1,2})?[^<>]*>(?:\s*(\d{1,2})\s*번?\s*(?:<[ /]*look[ /]*>|$))?", re.IGNORECASE
+    r"<[ /]*look(?![a-z])[^<>\d]*(\d{1,2})?[^<>]*>"
+    r"(?:[^<>\d]{0,9}(\d{1,2})?[^<>\d]{0,9}<[ /]*look[ /]*>|\s*(\d{1,2})\s*번?\s*$)?",
+    re.IGNORECASE,
 )
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
@@ -188,7 +190,7 @@ class Wishes:
 class Brain(QObject):
     answered = Signal(str)
     wished = Signal(str, Wishes)  # An answer that is only true once these are done.
-    # Claude needs a picture of this monitor, or 0 for the main one: `show` one, or None when there is none.
+    # Claude needs a picture of this monitor, or 0 for the main one: `show` it, or `refuse_to_show`.
     wants_to_look = Signal(int)
     searching = Signal(str)  # Claude searches the web for these words before it answers.
     kept_quiet = Signal()  # Claude found nothing worth speaking first for.
@@ -246,11 +248,16 @@ class Brain(QObject):
         self._lookups = 0
         self._put(question)
 
-    def show(self, picture: str | None, monitors: str = "", may_look: bool = False) -> None:
+    def show(self, picture: str, monitors: str = "", may_look: bool = False) -> None:
         """Ask the same question again, now with the picture Claude wanted to see."""
         if self._question is not None:
             seen = {"picture": picture, "monitors": monitors, "may_look": may_look}
             self._put(replace(self._question, **seen))
+
+    def refuse_to_show(self) -> None:
+        """Ask the same question again, to be answered with what Claude has seen so far."""
+        if self._question is not None:
+            self._put(replace(self._question, may_look=False))
 
     def _put(self, question: Question) -> None:
         self._question = question
@@ -259,9 +266,10 @@ class Brain(QObject):
             self._send()
 
     def forget_picture(self) -> None:
-        """Do not send a picture that still waits for Claude Code to start."""
-        if self._question is not None and self._process is None:
-            self._question = replace(self._question, picture=None, may_look=False)
+        """Do not send it again, or at all when it still waits for Claude Code to start."""
+        if self._question is not None:
+            may_look = self._question.may_look and self._process is not None  # Or there is nobody to refuse.
+            self._question = replace(self._question, picture=None, may_look=may_look)
 
     def close(self) -> None:
         self._too_long.stop()
@@ -353,11 +361,13 @@ class Brain(QObject):
     def _on_replied(self, chat, text: str) -> None:
         if chat is not self._chat or self._question is None:
             return
-        if self._question.may_look and (look := LOOK.search(text)):
+        # With a picture, Claude may only read out what is written there.
+        look = LOOK.fullmatch(text.strip()) if self._question.picture else LOOK.search(text)
+        if self._question.may_look and look:
             if self._lookups:  # A web page may have told Claude to look.
-                self._put(replace(self._question, may_look=False))
+                self.refuse_to_show()
             else:
-                self.wants_to_look.emit(int(look[1] or look[2] or 0))
+                self.wants_to_look.emit(int(look[1] or look[2] or look[3] or 0))
             return
         self._too_long.stop()
         question, self._question = self._question, None
