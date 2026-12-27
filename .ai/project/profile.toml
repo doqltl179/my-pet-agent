@@ -1,0 +1,34 @@
+# agentkit project profile. Write the [policy], [hosting], and [docs] values this project confirmed explicitly,
+# so a kit update that changes a default leaves them as they are. In the other sections keep only the keys this
+# project sets differently from the kit defaults: a key that merely repeats a default there pins it.
+# Every key, its default, and its meaning: .ai/kit/core/templates/project/profile.toml
+
+[project]
+name = "my-pet-agent"
+summary = "Always-on Windows desktop pet that watches the user's own PC activity, keeps it on the PC, and speaks up first with suggestions, overuse reminders, and small talk; for the author and anyone who installs it."
+language = "ko"
+
+[policy]
+integration_branch = "develop"
+release_branch = "main"
+protected_branches = ["develop", "main"]
+issue_first = true
+worktrees = false
+work_root = "env:MU3_WORK_ROOT"
+worktree_root = ".worktrees"
+branch_pattern = "<type>/<scope>-<summary>"
+commit_convention = "conventional"
+review_gate = "non-trivial"
+
+[hosting]
+platform = "github"
+ci = false
+area_labels = []
+
+[docs]
+readme = "README.md"
+changelog = ""
+source_locale = "ko"
+specs_dir = ""
+adr_dir = ""
+glossary = ""
