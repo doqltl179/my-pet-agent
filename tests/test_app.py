@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QRect, Signal
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import app, pet_window, settings
@@ -45,7 +45,7 @@ class FakeEars(QObject):
 
 class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
-    wished, searching, wants_to_look = Signal(str, Wishes), Signal(str), Signal()
+    wished, searching, wants_to_look = Signal(str, Wishes), Signal(str), Signal(int)
     kept_quiet = Signal()
 
     def __init__(self, names):
@@ -61,6 +61,7 @@ class FakeBrain(QObject):
         self.first = []
         self.recording = []
         self.shown = []
+        self.monitors = []
         self.forgotten = 0
 
     def rename(self, names):
@@ -81,9 +82,12 @@ class FakeBrain(QObject):
         self.reminders.append((question.reminders, question.reminded))
         self.first.append(question.first)
         self.recording.append(question.recording)
+        self.monitors.append(question.monitors)
 
-    def show(self, picture):
+    def show(self, picture, monitors="", may_look=False):
         self.shown.append(picture)
+        self.monitors.append(monitors)
+        self.may_look.append(may_look)
 
     def forget_picture(self):
         self.forgotten += 1
@@ -107,6 +111,15 @@ class FakeWorker(QObject):
         self.running = False
 
 
+def plug_in(monkeypatch, *corners):
+    """The monitors, the main one first."""
+    screens = []
+    for corner in corners:
+        area = QRect(*corner, 2560, 1440)
+        screens.append(SimpleNamespace(geometry=lambda area=area: area, devicePixelRatio=lambda: 1.0))
+    monkeypatch.setattr(app.eyes, "monitors", lambda: screens)
+
+
 @pytest.fixture
 def new_pet(monkeypatch, tmp_path):
     """A pet that is still getting ready."""
@@ -117,7 +130,8 @@ def new_pet(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "Worker", FakeWorker)
     monkeypatch.setattr(app, "screen_reader_running", lambda: False)
     monkeypatch.setattr(app, "sure", lambda *_: True)
-    monkeypatch.setattr(app.eyes, "picture", lambda: pytest.fail("Nobody asked the pet to look."))
+    monkeypatch.setattr(app.eyes, "picture", lambda _: pytest.fail("Nobody asked the pet to look."))
+    plug_in(monkeypatch, (0, 0))
     pet = app.Pet()
     pet.start()
     yield pet
@@ -899,8 +913,8 @@ def screen(pet, monkeypatch):
     """Pictures of the screen, numbered in the order they are taken."""
     taken = []
 
-    def picture():
-        taken.append(f"picture {len(taken) + 1}")
+    def picture(monitor):
+        taken.append(f"picture {len(taken) + 1}" + f" of monitor {monitor + 1}" * (monitor > 0))
         return taken[-1]
 
     monkeypatch.setattr(app.eyes, "picture", picture)
@@ -948,7 +962,7 @@ def test_claude_can_ask_to_see_the_screen(pet, screen):
     pet.ears.heard.emit("모모야, 이거 왜 안 되지?", "ko")
     assert pet.brain.pictures == [None] and pet.brain.may_look == [True]
     assert not watching_sign(pet)
-    pet.brain.wants_to_look.emit()
+    pet.brain.wants_to_look.emit(0)
     assert pet.brain.shown == ["picture 1"]
     assert watching_sign(pet)
     assert pet.window._mood == "looking"
@@ -956,23 +970,94 @@ def test_claude_can_ask_to_see_the_screen(pet, screen):
     answer(pet)
     pet.ears.heard.emit("그럼 이건?", "ko")
     assert pet.brain.pictures[-1] == "picture 2" and not pet.brain.may_look[-1]
+    assert not any(pet.brain.monitors)  # With only one there is nothing to choose.
     answer(pet)
     finish(pet._talk_on)
     assert not watching_sign(pet)
+
+
+def test_the_pet_looks_at_the_main_monitor_and_claude_can_ask_for_another(pet, screen, monkeypatch):
+    plug_in(monkeypatch, (0, 0), (2560, 0))
+    pet.ears.heard.emit("모모, 화면 봐 줘. 영상 제목이 뭐야?", "ko")
+    assert (pet.brain.pictures, pet.brain.may_look) == (["picture 1"], [True])
+    assert pet.brain.monitors == ["1번 메인, 2번 오른쪽, 그림은 1번"]
+    assert pet.bubble.text == app.LOOKING["ko"]
+    pet.brain.wants_to_look.emit(2)
+    assert (pet.brain.shown, pet.brain.may_look[-1]) == (["picture 2 of monitor 2"], False)  # It saw both.
+    assert pet.brain.monitors[-1] == "1번 메인, 2번 오른쪽, 그림은 2번"
+    assert pet.bubble.text == "오른쪽 모니터를 보고 있어…"
+    answer(pet)
+    pet.ears.heard.emit("じゃあ、これは？", "ja")  # It keeps looking where the conversation is.
+    assert (pet.brain.pictures[-1], pet.brain.may_look[-1]) == ("picture 3 of monitor 2", True)
+    assert pet.bubble.text == "右のモニターを見てるよ…"
+    pet.brain.wants_to_look.emit(0)
+    assert pet.brain.shown[-1] == "picture 4"
+    answer(pet)
+    pet.ears.heard.emit("옆 화면 봐 줘", "ko")
+    pet.brain.wants_to_look.emit(2)
+    answer(pet)
+    finish(pet._talk_on)
+    pet.ears.heard.emit("모모, 화면 봐 줘", "ko")
+    assert pet.brain.pictures[-1] == "picture 6"
+
+
+def test_no_other_monitor_is_sent_when_the_user_names_one(pet, screen, monkeypatch):
+    plug_in(monkeypatch, (0, 0), (-2560, 0), (2560, 0))
+    pet.ears.heard.emit("모모, 오른쪽 화면 봐 줘", "ko")
+    assert (screen, pet.brain.pictures, pet.brain.may_look) == ([], [None], [True])
+    assert pet.brain.monitors == ["1번 메인, 2번 왼쪽, 3번 오른쪽"]
+    pet.brain.wants_to_look.emit(3)
+    assert (screen, pet.brain.may_look[-1]) == (["picture 1 of monitor 3"], True)
+    pet.brain.wants_to_look.emit(3)  # The same again, so it may not ask any more.
+    assert not pet.brain.may_look[-1]
+
+
+def test_the_only_monitor_is_seen_at_once_whatever_it_is_called(pet, screen):
+    pet.ears.heard.emit("모모, 옆 화면 봐 줘", "ko")
+    assert pet.brain.pictures == ["picture 1"]
+
+
+@pytest.mark.parametrize("number", [0, 1, 3, 99])
+def test_a_monitor_that_is_not_there_is_the_main_one(pet, screen, monkeypatch, number):
+    plug_in(monkeypatch, (0, 0), (0, 1440))
+    pet.ears.heard.emit("모모, 이거 왜 안 되지?", "ko")
+    pet.brain.wants_to_look.emit(number)
+    assert screen == ["picture 1"]
+
+
+def test_a_monitor_can_be_unplugged_while_the_pet_looks_at_it(pet, screen, monkeypatch):
+    plug_in(monkeypatch, (0, 0), (0, 1440))
+    pet.ears.heard.emit("모모, 이거 왜 안 되지?", "ko")
+    pet.brain.wants_to_look.emit(2)
+    assert pet.bubble.text == "아래쪽 모니터를 보고 있어…"
+    answer(pet)
+    plug_in(monkeypatch, (0, 0))
+    pet.ears.heard.emit("그럼 이건?", "ko")
+    assert (pet.brain.pictures[-1], pet.brain.monitors[-1]) == ("picture 2", "")
+    assert pet.bubble.text == app.LOOKING["ko"]
+
+
+def test_a_no_holds_for_every_monitor(pet, screen, monkeypatch):
+    plug_in(monkeypatch, (0, 0), (2560, 0))
+    pet.ears.heard.emit("모모, 화면 보지 마", "ko")
+    answer(pet)
+    pet.ears.heard.emit("옆 모니터에 뭐 있어?", "ko")
+    pet.brain.wants_to_look.emit(2)
+    assert (screen, pet.brain.may_look, pet.brain.shown) == ([], [False, False, False], [None])
 
 
 def test_after_a_no_only_a_request_or_sleep_lets_the_pet_look_again(pet, screen):
     pet.ears.heard.emit("모모야, 이제 화면 보지 마", "ko")
     answer(pet)
     pet.ears.heard.emit("그럼 이거 왜 안 되지?", "ko")
-    pet.brain.wants_to_look.emit()
+    pet.brain.wants_to_look.emit(0)
     assert pet.brain.shown == [None]
     answer(pet)
     pet.ears.heard.emit("화면 봐 줘", "ko")
     answer(pet)
     pet._stop_looking.trigger()  # It is awake, so this sends it to sleep.
     pet.ears.heard.emit("모모야, 이건 왜 그래?", "ko")
-    assert pet.brain.may_look == [False, False, False, True]
+    assert pet.brain.may_look == [False, False, False, False, True]  # The second is of `show`.
     assert pet.brain.pictures == [None, None, "picture 1", None]
 
 
@@ -1027,8 +1112,8 @@ def test_the_screen_stays_unseen_when_the_pet_may_not_look_any_more(pet, screen,
     elif ending == "settings":
         pet._open_settings()
     else:
-        monkeypatch.setattr(app.eyes, "picture", lambda: None)
-    pet.brain.wants_to_look.emit()
+        monkeypatch.setattr(app.eyes, "picture", lambda _: None)
+    pet.brain.wants_to_look.emit(0)
     assert pet.brain.shown == [None]  # Claude still has to answer.
     assert screen == []
     assert not watching_sign(pet)
@@ -1054,7 +1139,7 @@ def test_the_eyes_close_when_the_conversation_breaks_off(pet, screen, ending):
 
 
 def test_a_screen_that_cannot_be_read_is_not_shown_as_watched(pet, monkeypatch):
-    monkeypatch.setattr(app.eyes, "picture", lambda: None)
+    monkeypatch.setattr(app.eyes, "picture", lambda _: None)
     pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
     assert pet.brain.pictures == [None]
     assert not watching_sign(pet)

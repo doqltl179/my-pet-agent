@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +21,9 @@ from my_pet_agent.brain import (
     LOOKUPS,
     MEMO_DONE,
     MEMO_EMPTY,
+    MONITORS,
     NEW_TOPIC,
+    NO_OTHERS,
     NO_PICTURE,
     NOT_NOW,
     QUERY_LETTERS,
@@ -151,7 +154,7 @@ def talk(monkeypatch):
     brain._chat = object()
     brain.answered.connect(lambda text: came.append((text, None)))
     brain.wished.connect(lambda text, wishes: came.append((text, wishes)))
-    brain.wants_to_look.connect(lambda: came.append("look"))
+    brain.wants_to_look.connect(lambda monitor: came.append(f"look {monitor}".removesuffix(" 0")))
 
     def talk(text, raw, language="ko", may_look=True):
         brain._process = SimpleNamespace(stdin=io.StringIO())
@@ -191,6 +194,44 @@ def test_claude_gets_the_picture_it_wants_to_see(talk, wish):
     assert text["text"].endswith("] 이거 왜 안 되지?")
     talk.brain._on_replied(talk.brain._chat, "<look> 전원이 꺼져 있어.")  # It has seen the screen already.
     assert talk.came == [("전원이 꺼져 있어.", None)]
+
+
+@pytest.mark.parametrize(
+    ("wish", "came"),
+    [
+        ("<look>2</look>", "look 2"),
+        ("<look>2", "look 2"),
+        ("<LOOK 2/>", "look 2"),
+        ('<look monitor="2">', "look 2"),
+        ("<look> 2번 </look>", "look 2"),
+        ("<look></look>", "look"),
+        ("<look> 2개 있어.", "look"),
+    ],
+)
+def test_claude_can_say_which_monitor_it_wants_to_see(talk, wish, came):
+    assert talk("옆 모니터에 뭐 있어?", wish) == came
+    talk.brain._question = replace(talk.brain._question, picture="cGljdHVyZQ==", may_look=False)
+    talk.brain._on_replied(talk.brain._chat, f"고양이! {wish}")
+    assert talk.came == [("고양이! 2개 있어." if "개" in wish else "고양이!", None)]
+
+
+def test_claude_can_look_at_one_monitor_after_the_other(talk):
+    def told():
+        text = talk.brain._process.stdin.getvalue().splitlines()[-1]
+        talk.brain._process.stdin = io.StringIO()
+        *pictures, text = json.loads(text)["message"]["content"]
+        return len(pictures), re.findall(
+            f"{MONITORS}: .+?번(?= |,|])[^,\\]]*|{NO_OTHERS}|{NO_PICTURE}", text["text"]
+        )
+
+    talk("옆 모니터 봐 줘", "<look>2</look>")
+    told()
+    talk.brain.show("cGljdHVyZQ==", "1번 메인", True)
+    assert told() == (1, [f"{MONITORS}: 1번 메인"])
+    talk.brain._on_replied(talk.brain._chat, "<look>1</look>")
+    assert talk.came == ["look 1"]
+    talk.brain.show("cGljdHVyZQ==", "1번 메인")
+    assert told() == (1, [f"{MONITORS}: 1번 메인", NO_OTHERS])
 
 
 def test_claude_answers_without_the_picture_when_there_is_none(talk):
@@ -299,7 +340,7 @@ def test_one_question_gets_only_a_few_searches(searcher):
 
 def test_what_was_found_cannot_make_the_pet_look(searcher):
     looks = []
-    searcher.wants_to_look.connect(lambda: looks.append(1))
+    searcher.wants_to_look.connect(looks.append)
     searcher.try_to_ask("이거 어떻게 고쳐?")
     for number in range(LOOKUPS):
         assert searcher.use(query=f"검색 {number}")["behavior"] == "allow"
@@ -308,6 +349,15 @@ def test_what_was_found_cannot_make_the_pet_look(searcher):
     assert NO_PICTURE in searcher.told()[-1]["message"]["content"][0]["text"]  # The question again.
     assert searcher._too_long.interval() == brain_module.LOOKUP_TIMEOUT_MS
     assert searcher.use(query="또 검색")["message"] == ENOUGH
+
+
+def test_after_a_search_the_picture_that_was_there_stays(searcher):
+    searcher.try_to_ask("이거 얼마야?")
+    searcher._question = replace(searcher._question, picture="cGljdHVyZQ==", monitors="1번 메인, 2번 왼쪽")
+    searcher.use(query="가격")
+    searcher._on_replied(searcher._chat, "<look>2</look>")
+    picture, text = searcher.told()[-1]["message"]["content"]
+    assert picture["type"] == "image" and NO_OTHERS in text["text"]
 
 
 def test_what_was_found_cannot_remove_reminders(searcher):
@@ -497,7 +547,7 @@ def first_words(monkeypatch, reply):
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain.answered.connect(came.append)
     brain.wished.connect(lambda *_: pytest.fail("Nobody wished for anything."))
-    brain.wants_to_look.connect(lambda: pytest.fail("Nobody let it look."))
+    brain.wants_to_look.connect(lambda _: pytest.fail("Nobody let it look."))
     brain.kept_quiet.connect(lambda: came.append(None))
     brain.ask(Question("사용자가 방금 돌아옴", "ko", may_look=False, first=True))
     asked = json.loads(brain._process.stdin.getvalue().splitlines()[-1])["message"]["content"][0]["text"]
