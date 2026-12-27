@@ -139,6 +139,12 @@ class Pet(QObject):
     def _stop_voice(self) -> None:
         self._voice_ready = False
         self.voice.stop()
+        if self._loading.pop("voice", None) and self.bubble.text == self._progress:
+            # This download has stopped, so its numbers must not stay on the screen.
+            if self._greeted:
+                self.bubble.hide()
+            else:
+                self.bubble.say(GETTING_READY)
         if self.state == "talking":
             self._show_only()
 

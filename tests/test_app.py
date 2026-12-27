@@ -322,3 +322,23 @@ def test_a_voice_that_is_downloaded_later_is_announced(pet):
     pet.voice.event.emit("loading", (2e9, 2e9))
     pet.voice.event.emit("ready", None)
     assert pet.bubble.text == "이제 목소리로 말할 수 있어."
+
+
+def test_a_stopped_download_leaves_the_bubble(new_pet):
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    new_pet.settings.graphics_needed.emit()
+    assert new_pet.bubble.text == app.GETTING_READY
+
+    new_pet.ears.ready.emit()
+    new_pet.voice.event.emit("failed", "연결이 끊겼어.")
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    assert new_pet.bubble.isVisible()
+    new_pet.settings.graphics_needed.emit()
+    assert not new_pet.bubble.isVisible()
+
+
+def test_a_later_download_leaves_the_bubble_when_nothing_arrives(pet):
+    pet.bubble.hide()
+    pet.voice.event.emit("loading", (1e9, 2e9))
+    assert 0 < pet.bubble._hide.remainingTime() <= app.LOADING_PAUSE_SECONDS * 1000
