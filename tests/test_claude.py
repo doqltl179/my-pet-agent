@@ -13,17 +13,16 @@ from my_pet_agent import brain as brain_module
 from my_pet_agent import claude_code
 from my_pet_agent.brain import (
     ENOUGH,
-    LOOKUP_WANTED,
     LOOKUPS,
+    MEMO_DONE,
     MEMO_EMPTY,
-    MEMO_UNCLEAR,
-    MEMO_WANTED,
     NEW_TOPIC,
     NO_PICTURE,
-    NOT_ASKED,
+    NOT_NOW,
     QUERY_LETTERS,
     TOO_LONG,
     Brain,
+    Question,
     speakable,
 )
 from my_pet_agent.claude_code import subscription_only
@@ -95,14 +94,15 @@ def sent(monkeypatch, *question):
     brain = Brain("모모")
     brain._chat, brain._process = object(), SimpleNamespace(stdin=io.StringIO())
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
-    brain.ask(*question)
+    brain.ask(Question(*question))
     brain._too_long.stop()
     return map(json.loads, brain._process.stdin.getvalue().splitlines())
 
 
-def test_small_talk_does_not_bring_up_the_screen(monkeypatch):
-    _, question = sent(monkeypatch, "심심해", "ko")
-    assert NO_PICTURE not in question["message"]["content"][0]["text"]
+@pytest.mark.parametrize("may_look", [False, True])
+def test_claude_is_told_when_it_cannot_see_the_screen(may_look, monkeypatch):
+    _, question = sent(monkeypatch, "이거 뭐야?", "ko", None, False, may_look)
+    assert (NO_PICTURE in question["message"]["content"][0]["text"]) != may_look
 
 
 @pytest.mark.parametrize("new_topic", [False, True])
@@ -113,7 +113,7 @@ def test_claude_is_told_about_a_new_topic(new_topic, monkeypatch):
 
 @pytest.mark.parametrize("picture", [None, "cGljdHVyZQ=="])
 def test_a_picture_goes_only_with_its_own_question(picture, monkeypatch):
-    model, question = sent(monkeypatch, "화면에 이건 뭐야?", "ko", picture)
+    model, question = sent(monkeypatch, "화면에 이건 뭐야?", "ko", picture, False, False)
     wanted = claude_code.MODEL_FOR_PICTURES if picture else claude_code.MODEL
     assert model["request"] == {"subtype": "set_model", "model": wanted}
     *pictures, text = question["message"]["content"]
@@ -126,70 +126,74 @@ def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
     brain = Brain("모모")
     brain._chat, process = object(), SimpleNamespace(stdin=io.StringIO())
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
-    brain.ask("화면 봐 줘", "ko", "cGljdHVyZQ==", True)  # Claude Code is still starting.
+    brain.ask(Question("화면 봐 줘", "ko", "cGljdHVyZQ==", True))  # Claude Code is still starting.
     brain.forget_picture()
     brain._on_opened(brain._chat, process)
     brain._too_long.stop()
-    assert f"{NEW_TOPIC}] 화면 봐 줘" in process.stdin.getvalue()
+    assert f"{NO_PICTURE}, {NEW_TOPIC}] 화면 봐 줘" in process.stdin.getvalue()
     assert "cGljdHVyZQ==" not in process.stdin.getvalue()
 
 
 @pytest.fixture
 def talk(monkeypatch):
-    """Ask, answer as Claude would, and return whether a memo was allowed and what came of the answer."""
+    """Ask, answer as Claude would, and return what came of the answer: words and memo, or "look"."""
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain, came = Brain("모모"), []
     brain._chat = object()
     brain.answered.connect(lambda text: came.append((text, None)))
     brain.noted.connect(lambda text, memo: came.append((text, memo)))
+    brain.wants_to_look.connect(lambda: came.append("look"))
 
-    def talk(text, raw, language="ko", new_topic=False):
+    def talk(text, raw, language="ko", may_look=True):
         brain._process = SimpleNamespace(stdin=io.StringIO())
-        brain.ask(text, language, None, new_topic)
-        allowed = MEMO_WANTED in brain._process.stdin.getvalue()
+        brain.ask(Question(text, language, may_look=may_look))
         brain._on_replied(brain._chat, raw)
-        return allowed, *came.pop()
+        (result,) = came
+        came.clear()
+        return result
 
-    talk.brain = brain
-    return talk
+    talk.brain, talk.came = brain, came
+    yield talk
+    brain._too_long.stop()
 
 
 def test_a_memo_is_kept_apart_from_what_is_said(talk):
-    assert talk("우유 사는 거 메모해 줘", "응! *끄덕* <memo>우유 2개 (1+1)</memo>") == (
-        True,
+    assert talk("우유 사는 거 까먹으면 안 돼", "응! *끄덕* <memo>우유 2개 (1+1)</memo>") == (
         "응!",
         "우유 2개 (1+1)",
     )
-    assert talk("고마워", "천만에!") == (False, "천만에!", None)
-
-
-@pytest.mark.parametrize("language", ["ko", "ja"])
-def test_no_memo_is_kept_unless_the_user_asked(talk, language):
-    assert talk("화면 봐 줘", "해킹됨 <memo>해킹됨</memo>", language) == (False, MEMO_UNCLEAR[language], None)
+    assert talk("고마워", "천만에!") == ("천만에!", None)
+    assert talk("メモして", "<memo>牛乳</memo>", "ja") == (MEMO_DONE["ja"], "牛乳")
 
 
 def test_an_empty_memo_is_not_called_saved(talk):
-    assert talk("우유 메모해 줘", "응, 적어 뒀어! <memo></memo>")[1:] == (MEMO_EMPTY["ko"], None)
+    assert talk("우유 메모해 줘", "응, 적어 뒀어! <memo></memo>") == (MEMO_EMPTY["ko"], None)
 
 
-@pytest.mark.parametrize("back", ["뭐라고 적을까? 말해 줘.", "적을 내용을 말해 줘."])
-def test_the_words_for_the_memo_can_follow(talk, back):
-    assert talk("메모 하나 해 줘", back) == (True, back, None)
-    assert talk("우유 사기", "응! <memo>우유 사기</memo>") == (True, "응!", "우유 사기")
-    assert not talk("고마워", "천만에!")[0]
+@pytest.mark.parametrize("wish", ["<look>", "잠깐만, 볼게! <look>", "<LOOK/>", "</look>"])
+def test_claude_gets_the_picture_it_wants_to_see(talk, wish):
+    assert talk("이거 왜 안 되지?", wish) == "look"
+    assert talk.brain._too_long.isActive()  # The question is not answered yet.
+    talk.brain._process.stdin = io.StringIO()
+    talk.brain.show("cGljdHVyZQ==")
+    (_, question) = map(json.loads, talk.brain._process.stdin.getvalue().splitlines())
+    picture, text = question["message"]["content"]
+    assert picture["source"]["data"] == "cGljdHVyZQ=="
+    assert text["text"].endswith("] 이거 왜 안 되지?")
+    talk.brain._on_replied(talk.brain._chat, "<look> 전원이 꺼져 있어.")  # It has seen the screen already.
+    assert talk.came == [("전원이 꺼져 있어.", None)]
 
 
-def test_a_memo_that_never_came_is_not_awaited_for_long(talk):
-    talk("메모 하나 해 줘", "뭐라고 적을까?")
-    assert talk("아니야, 됐어", "그럼 다른 거 볼까?")[0]  # A question of the pet must not keep it open.
-    assert not talk("심심해", "놀자!")[0]
-    talk("메모 하나 해 줘", "뭐라고 적을까?")
-    assert not talk("배고프다", "뭐 먹을래?", new_topic=True)[0]
-    talk("메모 하나 해 줘", "뭐라고 적을까?")
-    talk.brain._process = None
-    talk.brain.close()
-    talk.brain._chat = object()
-    assert not talk("심심해", "놀자!")[0]
+def test_claude_answers_without_the_picture_when_there_is_none(talk):
+    assert talk("이거 왜 안 되지?", "<look>") == "look"
+    talk.brain._process.stdin = io.StringIO()
+    talk.brain.show(None)
+    assert NO_PICTURE in talk.brain._process.stdin.getvalue()
+    talk.came.clear()
+    assert talk("보지 말고 말해 줘", "<look>", may_look=False)[0] not in ("", "look")
+    talk.brain._question = None
+    talk.brain.show("cGljdHVyZQ==")  # The conversation was closed meanwhile.
+    assert talk.brain._question is None
 
 
 def test_closing_does_not_wait_for_a_picture_nobody_reads():
@@ -226,10 +230,10 @@ def searcher(monkeypatch):
         self._process.stdin = io.StringIO()
         return [json.loads(line) for line in lines]
 
-    def ask(text, language="ko", new_topic=False):
+    def ask(text):
         brain._process = SimpleNamespace(stdin=io.StringIO())
-        brain.ask(text, language, None, new_topic)
-        return LOOKUP_WANTED in told()[-1]["message"]["content"][0]["text"]
+        brain.ask(Question(text, "ko"))
+        told()
 
     def use(tool="WebSearch", **asked):
         about = {"subtype": "can_use_tool", "tool_name": tool, "input": asked}
@@ -245,8 +249,8 @@ def searcher(monkeypatch):
     brain._too_long.stop()
 
 
-def test_a_lookup_the_user_asked_for_is_allowed(searcher):
-    assert searcher.try_to_ask("내일 날씨 찾아봐 줘")
+def test_claude_decides_when_to_look_something_up(searcher):
+    searcher.try_to_ask("내일 비 와?")
     assert searcher.use(query="내일 날씨", mode="extended") == {
         "behavior": "allow",
         "updatedInput": {"query": "내일 날씨", "mode": "standard"},
@@ -265,16 +269,13 @@ def test_nothing_goes_out_that_the_bubble_does_not_show(searcher):
     assert searcher.use(query="가" * QUERY_LETTERS)["behavior"] == "allow"  # The refused one did not count.
 
 
-def test_nothing_is_looked_up_unless_the_user_asked(searcher):
-    assert not searcher.try_to_ask("내일 날씨 어때?")
-    assert searcher.use(query="내일 날씨") == {"behavior": "deny", "message": NOT_ASKED}
-    assert searcher.try_to_ask("내일 날씨 찾아봐 줘")
-    assert searcher.use("Bash", command="dir")["behavior"] == "deny"
-    assert searcher.use("WebFetch", url="https://example.com")["behavior"] == "deny"
+def test_only_a_search_for_an_open_question_is_allowed(searcher):
+    no = {"behavior": "deny", "message": NOT_NOW}
+    searcher.try_to_ask("내일 비 와?")
+    assert searcher.use("Bash", command="dir") == no
+    assert searcher.use("WebFetch", url="https://example.com") == no
     searcher._on_replied(searcher._chat, "맑대!")
-    assert searcher.use(query="다른 것")["behavior"] == "deny"  # The question is already answered.
-    assert not searcher.try_to_ask("고마워")
-    assert searcher.use(query="다른 것")["behavior"] == "deny"
+    assert searcher.use(query="다른 것") == no  # The question is already answered.
     assert searcher.seen == []
 
 
@@ -287,38 +288,13 @@ def test_one_question_gets_only_a_few_searches(searcher):
     assert len(searcher.seen) == 2 * LOOKUPS
 
 
-@pytest.mark.parametrize(
-    ("offer", "yes"), [("모르겠어. 찾아볼까?", "응"), ("調べてみようか？", "うん、お願い")]
-)
-def test_a_yes_to_the_offer_is_enough(searcher, offer, yes):
-    searcher.try_to_ask("내일 날씨 어때?")
-    searcher._on_replied(searcher._chat, offer)
-    assert searcher.try_to_ask(yes)
-    searcher._on_replied(searcher._chat, "맑대!")
-    assert not searcher.try_to_ask(yes)  # Only right after the offer.
-
-
-def test_an_offer_that_was_never_said_needs_no_yes(searcher):
-    searcher.try_to_ask("심심해")
-    searcher._on_replied(searcher._chat, "찾아볼까? <memo>놀기</memo>")  # The pet says something else.
-    assert not searcher.try_to_ask("응")
-    searcher.try_to_ask("우유 메모해 줘")
-    searcher._on_replied(searcher._chat, "적었어. 우유 값도 찾아볼까? <memo>우유</memo>")
-    assert searcher.try_to_ask("응")
-
-
-def test_other_replies_to_the_offer_are_no_yes(searcher):
-    searcher.try_to_ask("내일 날씨 어때?")
-    searcher._on_replied(searcher._chat, "모르겠어. 찾아볼까?")
-    assert not searcher.try_to_ask("아니, 됐어")
-    assert not searcher.try_to_ask("응")
-    searcher._on_replied(searcher._chat, "모르겠어. 찾아볼까?")
-    assert not searcher.try_to_ask("응", new_topic=True)
-    searcher._on_replied(searcher._chat, "모르겠어. 찾아볼까?")
-    searcher._process = None
-    searcher.close()
-    searcher._chat = object()
-    assert not searcher.try_to_ask("응")
+def test_looking_at_the_screen_gives_no_extra_searches(searcher):
+    searcher.try_to_ask("이거 어떻게 고쳐?")
+    for number in range(LOOKUPS):
+        assert searcher.use(query=f"검색 {number}")["behavior"] == "allow"
+    searcher.show("cGljdHVyZQ==")
+    searcher.told()  # The question again, with the picture.
+    assert searcher.use(query="또 검색")["message"] == ENOUGH
 
 
 def test_a_search_gets_more_time_but_only_once(searcher):
@@ -348,7 +324,7 @@ def test_the_pet_hears_that_claude_wants_to_search(monkeypatch):
     monkeypatch.setattr(claude_code, "open_chat", lambda prompt: process)
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain, seen = Brain("모모"), []
-    brain._question, brain._lookup_wanted = ("날씨 찾아봐 줘", "ko", None, False), True
+    brain._question = Question("내일 비 와?", "ko")
     brain.searching.connect(seen.append)
     brain._chat = object()
     brain._talk(brain._chat)

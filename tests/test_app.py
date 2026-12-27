@@ -34,7 +34,7 @@ class FakeEars(QObject):
 
 class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
-    noted, searching = Signal(str, str), Signal(str)
+    noted, searching, wants_to_look = Signal(str, str), Signal(str), Signal()
 
     def __init__(self, name):
         super().__init__()
@@ -42,6 +42,8 @@ class FakeBrain(QObject):
         self.languages = []
         self.pictures = []
         self.new_topics = []
+        self.may_look = []
+        self.shown = []
         self.forgotten = 0
 
     def start(self):
@@ -50,11 +52,15 @@ class FakeBrain(QObject):
     def close(self):
         pass
 
-    def ask(self, text, language, picture=None, new_topic=False):
-        self.asked.append(text)
-        self.languages.append(language)
-        self.pictures.append(picture)
-        self.new_topics.append(new_topic)
+    def ask(self, question):
+        self.asked.append(question.text)
+        self.languages.append(question.language)
+        self.pictures.append(question.picture)
+        self.new_topics.append(question.new_topic)
+        self.may_look.append(question.may_look)
+
+    def show(self, picture):
+        self.shown.append(picture)
 
     def forget_picture(self):
         self.forgotten += 1
@@ -809,6 +815,43 @@ def test_the_pet_looks_when_asked_and_until_the_conversation_ends(pet, screen):
     pet.ears.heard.emit("모모야, 이건 뭐야?", "ko")
     assert pet.brain.pictures[-1] is None
     assert len(screen) == 2
+
+
+def test_claude_can_ask_to_see_the_screen(pet, screen):
+    pet.ears.heard.emit("모모야, 이거 왜 안 되지?", "ko")
+    assert pet.brain.pictures == [None] and pet.brain.may_look == [True]
+    assert not watching_sign(pet)
+    pet.brain.wants_to_look.emit()
+    assert pet.brain.shown == ["picture 1"]
+    assert watching_sign(pet)
+    assert pet.window._mood == "looking"
+    assert pet.bubble.text == app.LOOKING["ko"]
+    answer(pet)
+    pet.ears.heard.emit("그럼 이건?", "ko")
+    assert pet.brain.pictures[-1] == "picture 2" and not pet.brain.may_look[-1]
+    answer(pet)
+    finish(pet._talk_on)
+    assert not watching_sign(pet)
+
+
+def test_claude_may_not_ask_for_the_screen_after_a_no(pet):
+    pet.ears.heard.emit("모모야, 화면 보지 말고 말해 줘", "ko")
+    assert pet.brain.may_look == [False]
+
+
+@pytest.mark.parametrize("ending", ["listening off", "settings", "no picture"])
+def test_the_screen_stays_unseen_when_the_pet_may_not_look_any_more(pet, screen, monkeypatch, ending):
+    pet.ears.heard.emit("모모야, 이거 왜 안 되지?", "ko")
+    if ending == "listening off":
+        pet._listening.trigger()
+    elif ending == "settings":
+        pet._open_settings()
+    else:
+        monkeypatch.setattr(app.eyes, "picture", lambda: None)
+    pet.brain.wants_to_look.emit()
+    assert pet.brain.shown == [None]  # Claude still has to answer.
+    assert screen == []
+    assert not watching_sign(pet)
 
 
 def test_the_pet_stops_looking_when_told(pet, screen):
