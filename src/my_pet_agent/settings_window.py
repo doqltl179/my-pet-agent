@@ -31,6 +31,7 @@ ABOUT_MAKING = (
     "30초쯤 걸립니다. 처음에는 약 4.5GB 모델도 내려받습니다. 적은 설명은 Claude가 영어로 다듬습니다."
 )
 ABOUT_NAMES = (
+    f"{', '.join(settings.NAME_RULES.values())}로 적습니다. "
     "창을 닫으면 바뀝니다. 흔한 낱말은 피하세요. 부르지 않았을 때 대답하거나, "
     "일본어에서는 한자로 받아 적혀 불러도 알아듣지 못할 수 있습니다."
 )
@@ -38,7 +39,7 @@ ABOUT_NAMES = (
 
 class SettingsWindow(QWidget):
     opened = Signal()
-    closed = Signal()
+    closed = Signal(dict)  # With what is wrong with names that were not kept, for each language.
     graphics_needed = Signal()  # The pet's voice must stop first: two models may not fit in graphics memory.
 
     def __init__(self) -> None:
@@ -129,7 +130,8 @@ class SettingsWindow(QWidget):
 
         self._language.activated.connect(lambda: settings.choose_language(self._language.currentData()))
         for field in self._names.values():
-            field.textEdited.connect(self._check_names)
+            # The letter in the making is not in the text yet, so a name is judged only when it is entered.
+            field.textEdited.connect(lambda: self._explain_names({}))
             field.editingFinished.connect(self._on_name_entered)
         self._listen.clicked.connect(lambda: self._play(settings.voices()[self._voices.currentText()].wav))
         self._apply.clicked.connect(self._apply_choice)
@@ -151,13 +153,13 @@ class SettingsWindow(QWidget):
 
     def closeEvent(self, event) -> None:
         QGuiApplication.inputMethod().commit()  # The last letter may still be in the making.
-        self._save_names()
+        problems = self._save_names()
         sounddevice.stop()
         if self._designer.running:
             self._designer.stop()
             self._tell("만들기를 그만두었습니다.")
         self._refresh()
-        self.closed.emit()
+        self.closed.emit(problems)
         super().closeEvent(event)
 
     def _refresh(self) -> None:
@@ -172,27 +174,32 @@ class SettingsWindow(QWidget):
     def _show_names(self) -> None:
         for key, name in settings.names().items():
             self._names[key].setText(name)
-        self._check_names()
+        self._explain_names({})
 
-    def _check_names(self) -> str:
-        """Show what is wrong with the names, and return it."""
-        problems = [settings.name_problem(key, field.text().strip()) for key, field in self._names.items()]
-        for field, problem in zip(self._names.values(), problems, strict=True):
-            field.setAccessibleDescription(problem or ABOUT_NAMES)
-        problem = "\n".join(filter(None, problems))
-        self._about_names.setText(problem or ABOUT_NAMES)
-        return problem
-
-    def _save_names(self) -> None:
+    def _save_names(self) -> dict[str, str]:
+        """Keep the names that can be used, and say for each language what is wrong with the others."""
+        problems = {}
         for key, field in self._names.items():
             name = field.text().strip()
-            if name != settings.names()[key] and not settings.name_problem(key, name):
-                settings.choose_name(key, name)
+            try:
+                if name != settings.names()[key]:
+                    settings.choose_name(key, name)
+            except ValueError as problem:
+                problems[key] = str(problem)
+        return problems
+
+    def _explain_names(self, problems: dict[str, str]) -> None:
+        for key, field in self._names.items():
+            field.setAccessibleDescription(problems.get(key, ABOUT_NAMES))
+        text = " ".join(["이름을 바꾸지 못했습니다.", *problems.values()]) if problems else ABOUT_NAMES
+        self._about_names.setText(text)
 
     def _on_name_entered(self) -> None:
-        self._save_names()
-        if problem := self._check_names():
-            announce(self, problem)
+        problems = self._save_names()
+        self._explain_names(problems)
+        if problems:
+            self._scroll.ensureWidgetVisible(self._about_names)
+            announce(self, self._about_names.text())
 
     def _tell(self, text: str) -> None:
         self._status.setText(text)

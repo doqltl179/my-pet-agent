@@ -31,15 +31,20 @@ def spoken_language(guess: str, text: str, so_far: str) -> str:
 
 def plain_letters(text: str) -> str:
     """Only letters and digits, katakana as hiragana, and the name in one spelling."""
-    letters = "".join(letter for letter in text.lower() if letter.isalnum()).translate(KATAKANA_TO_HIRAGANA)
-    # The recognizer may write "もも" as "peach", "peach too" or in English.
-    return re.sub("^((?:ねえ)*)(?:桃も?(?![がをの太])|momo)", r"\1もも", letters)
+    letters = _letters(text)
+    if _japanese == "もも":  # The recognizer may write it as "peach", "peach too" or in English.
+        letters = re.sub("^((?:ねえ)*)(?:桃も?(?![がをの太])|momo)", r"\1もも", letters)
+    return letters
+
+
+def _letters(text: str) -> str:
+    return "".join(letter for letter in text.lower() if letter.isalnum()).translate(KATAKANA_TO_HIRAGANA)
 
 
 def answer_to(names: dict[str, str]) -> None:
     """From now on these are the pet's names, one for each language."""
     global _japanese, _call_at_the_start, _call
-    korean, _japanese = plain_letters(names["ko"]), plain_letters(names["ja"])
+    korean, _japanese = _letters(names["ko"]), _letters(names["ja"])
     # Two letters may come first ("야 모모야", "저기 모모야"), but not a name in the middle of a story.
     # "もも" needs a clear start, because it also appears by chance ("でももう遅いよ").
     _call_at_the_start = f"(?:.{{0,2}}(?:{korean}|{_japanese}ちゃん)|(?:ねえ)*{_japanese})"

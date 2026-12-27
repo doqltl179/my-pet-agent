@@ -92,20 +92,23 @@ def test_the_letter_in_the_making_belongs_to_the_name(window, monkeypatch):
 
 
 def test_a_name_that_cannot_be_heard_is_explained_and_not_kept(window, monkeypatch):
-    told = []
+    told, closed = [], []
     monkeypatch.setattr(settings_window, "announce", lambda widget, text: told.append(text))
+    window.closed.connect(closed.append)
     window.show()
     write(window._names["ko"], "초")
     write(window._names["ja"], "チョコ")
-    assert (
-        window._about_names.text()
-        == "한국어 이름은 한글 2~6글자로 적어 주세요. 그 전까지는 그대로 '모모'입니다."
-    )
-    assert told == []  # Not at every letter.
+    assert window._about_names.text() == settings_window.ABOUT_NAMES  # "초코" may be in the making.
+    assert told == []
     window._names["ko"].editingFinished.emit()
-    assert told == [window._about_names.text()]
-    assert window._names["ko"].accessibleDescription() == told[0]
+    problem = "한국어 이름은 한글 2~6글자로 적어 주세요. 그 전까지는 그대로 '모모'입니다."
+    assert told == [window._about_names.text()] == [f"이름을 바꾸지 못했습니다. {problem}"]
+    assert window._names["ko"].accessibleDescription() == problem
+    assert window._names["ja"].accessibleDescription() == settings_window.ABOUT_NAMES
+    write(window._names["ko"], "초ㅋ")
+    assert window._about_names.text() == settings_window.ABOUT_NAMES
     window.close()
+    assert closed == [{"ko": problem}]
     assert settings.names() == {"ko": "모모", "ja": "チョコ"}
     window.show()
     assert window._names["ko"].text() == "모모"

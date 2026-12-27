@@ -64,6 +64,12 @@ def test_names_can_be_chosen():
     assert settings.chosen_voice().name == "fluffy"
 
 
+@pytest.mark.parametrize(("written", "kept"), [("ココちゃん", "ココ"), ("花ちゃん", "花ちゃん")])
+def test_chan_is_not_a_part_of_the_name(written, kept):
+    settings.choose_name("ja", written)
+    assert settings.names()["ja"] == kept
+
+
 @pytest.mark.parametrize(
     ("key", "name"),
     [

@@ -119,7 +119,8 @@ def test_peach_is_only_a_call_when_the_name_sounds_like_it():
     answer_to({"ko": "모모", "ja": "さくら"})
     assert not is_call("桃、おはよう。")
     answer_to({"ko": "모모", "ja": "桃子"})
-    assert is_call("桃子、おはよう。")
+    for text in ("桃子、おはよう。", "おはよう、桃子。", "あの桃子ちゃん、見て。"):
+        assert is_call(text), text
 
 
 @pytest.mark.parametrize(

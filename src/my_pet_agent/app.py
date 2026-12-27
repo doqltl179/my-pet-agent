@@ -79,7 +79,7 @@ class Pet(QObject):
         self._talk_on.timeout.connect(self._fall_asleep)
         self._forget = QTimer(self, singleShot=True, interval=FORGET_MS)
         self._forget.timeout.connect(self.brain.start)
-        self._new_topic = False
+        self._new_topic = self._rename_after_answer = False
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
 
@@ -432,6 +432,9 @@ class Pet(QObject):
         self._show_only()  # And stay awake, so that the user can simply say it again.
 
     def _stay_open(self) -> None:
+        if self._rename_after_answer:
+            self._rename_after_answer = False
+            self.brain.start()
         self._forget.start()
         if not self._may_listen():
             self._rest()
@@ -469,7 +472,7 @@ class Pet(QObject):
         except OSError as problem:
             self.bubble.say(f"메모 폴더를 열지 못했어. {problem.strerror or ''}".strip(), 8)
 
-    def _on_settings_closed(self) -> None:
+    def _on_settings_closed(self, name_problems: dict[str, str]) -> None:
         QTimer.singleShot(ECHO_MS, self._on_settings_gone)
         if not self.voice.running or settings.chosen_voice() != self._clip:
             self._start_voice()
@@ -481,6 +484,9 @@ class Pet(QObject):
             self._start_ears()
             if self._bubble_is_free():
                 self.bubble.say(GETTING_READY, LOADING_PAUSE_SECONDS)
+        if name_problems:  # The window is gone, and the user may be calling the new name already.
+            problem = " ".join(["이름을 바꾸지 못했어.", *name_problems.values()])
+            self.bubble.say(problem, reading_seconds(problem))
 
     def _rename(self) -> None:
         self._names = settings.names()
@@ -488,7 +494,9 @@ class Pet(QObject):
         self.window.rename(self._names["ko"])
         self._watch(self._watching)  # The tray icon shows the name, too.
         self.brain.rename(self._names)
-        if self.state != "thinking":  # An answer that is on its way still comes.
+        if self.state == "thinking":  # An answer that is on its way still comes.
+            self._rename_after_answer = True
+        else:
             self.brain.start()
         if self.state == "idle":
             self.bubble.hide()  # It may still tell the old name.

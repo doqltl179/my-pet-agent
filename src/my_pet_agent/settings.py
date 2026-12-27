@@ -10,7 +10,7 @@ HOME = Path.home() / ".my-pet-agent"
 BUILT_IN = Path(__file__).parent / "voices"
 DEFAULT_VOICE = "fluffy"
 NAMES = {"ko": "모모", "ja": "モモ"}
-# One letter would come up all the time. Only letters that the recognizers write can be heard.
+# One letter would come up all the time, and the recognizers never write other kinds of letters.
 NAME_LETTERS = {"ko": "[가-힣]{2,6}", "ja": "[ぁ-ゖァ-ヶ一-鿿][ぁ-ゖァ-ヶー一-鿿々]{1,7}"}
 NAME_RULES = {"ko": "한국어 이름은 한글 2~6글자", "ja": "일본어 이름은 가나나 한자 2~8글자"}
 LANGUAGES = {"auto": "부르는 말에 맞추기", "ko": "한국어만", "ja": "일본어만"}
@@ -62,16 +62,11 @@ def names() -> dict[str, str]:
 
 def choose_name(key: str, name: str) -> None:
     """Raises ValueError with a message for the user when the pet could not be called by this name."""
-    if problem := name_problem(key, name):
-        raise ValueError(problem)
+    if key == "ja":  # A way to call it, not a part of its name.
+        name = re.sub("(?<=..)ちゃん$", "", name)
+    if not _is_name(key, name):
+        raise ValueError(f"{NAME_RULES[key]}로 적어 주세요. 그 전까지는 그대로 '{names()[key]}'입니다.")
     _choose(f"name_{key}", name)
-
-
-def name_problem(key: str, name: str) -> str:
-    """Tell the user why the pet cannot be called this, or nothing when it can."""
-    if _is_name(key, name):
-        return ""
-    return f"{NAME_RULES[key]}로 적어 주세요. 그 전까지는 그대로 '{names()[key]}'입니다."
 
 
 def _is_name(key: str, name: object) -> bool:
