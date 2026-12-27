@@ -23,6 +23,9 @@ from my_pet_agent.brain import (
     NO_PICTURE,
     NOT_NOW,
     QUERY_LETTERS,
+    REMINDED,
+    REMINDER_DONE,
+    REMINDERS,
     TOO_LONG,
     Brain,
     Question,
@@ -371,6 +374,40 @@ def test_the_changes_are_dated_with_the_newest_first():
     assert dates == sorted(dates, reverse=True)
 
 
+def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
+    came = []
+    talk.brain.arranged.connect(lambda *what: came.append(what))
+    talk.brain.arranged.connect(lambda *_: talk.came.append(None))
+    remind = '<remind>{"when": "+10m", "repeat": "", "about": "약 먹기", "say": "약 먹자!"}</remind>'
+    talk("십 분 뒤에 알려 줘", f"응! {remind} <memo>약</memo>")
+    talk("지워 줘", "<unremind>3</unremind>")
+    (answer, plan, memo), (done, removal, none) = came
+    assert (answer, memo, plan.add[0].about, plan.problem) == ("응!", "약", "약 먹기", "")
+    assert (done, removal.remove, none) == (REMINDER_DONE["ko"], {3}, "")
+
+
+def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain = Brain(settings.NAMES)
+
+    def told(reminders, reminded="", may_look=True):
+        if brain._chat is None:
+            brain._chat = object()
+        brain._process = SimpleNamespace(stdin=io.StringIO(), poll=lambda: 0)
+        brain.ask(Question("안녕", "ko", None, False, may_look, reminders, reminded))
+        text = json.loads(brain._process.stdin.getvalue().splitlines()[1])["message"]["content"][0]["text"]
+        return text.partition("한국어로 답하기")[2]
+
+    assert told("없음") == f", {REMINDERS}: 없음] 안녕"
+    assert told("없음") == "] 안녕"
+    assert told("1번 약", "빨래") == f", {REMINDED}: 빨래, {REMINDERS}: 1번 약] 안녕"
+    assert told("1번 약") == "] 안녕"
+    monkeypatch.setattr(claude_code, "close_chat", lambda process: None)
+    brain.close()  # The next conversation knows nothing yet.
+    assert told("1번 약") == f", {REMINDERS}: 1번 약] 안녕"
+    brain._too_long.stop()
+
+
 def first_words(monkeypatch, reply):
     """What comes of Claude's reply when nobody asked anything."""
     brain, came = Brain(settings.NAMES), []
@@ -378,6 +415,7 @@ def first_words(monkeypatch, reply):
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain.answered.connect(came.append)
     brain.noted.connect(lambda *_: pytest.fail("Nobody asked for a memo."))
+    brain.arranged.connect(lambda *_: pytest.fail("Nobody asked for a reminder."))
     brain.wants_to_look.connect(lambda: pytest.fail("Nobody let it look."))
     brain.kept_quiet.connect(lambda: came.append(None))
     brain.ask(Question("사용자가 방금 돌아옴", "ko", may_look=False, first=True))
@@ -399,6 +437,7 @@ def first_words(monkeypatch, reply):
         ("<say><look></say>", None),
         ("", None),
         ("<say>그림 그릴래?<memo>그림</memo></say>", "그림 그릴래?"),
+        ('<say>산책 갈래?<remind>{"when": "+10m", "about": "산책"}</remind></say>', "산책 갈래?"),
     ],
 )
 def test_first_words_are_only_said(monkeypatch, reply, said):

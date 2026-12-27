@@ -17,6 +17,8 @@ from my_pet_agent.brain import Brain, Question
 from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running
+from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
+from my_pet_agent.reminders_window import RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.watcher import Moment, Watcher
@@ -33,6 +35,28 @@ MEMO_FAILED = {"ko": "메모를 저장하지 못했어.", "ja": "メモを保存
 NOT_SAVED = {"ko": "저장 안 된 이유", "ja": "保存できなかった理由"}
 MEMO_LINES, MEMO_LETTERS = 8, 200  # The bubble shows the start of a longer memo.
 MEMO_GOES_ON = {"ko": "… 나머지는 '메모 보기'에 있어.", "ja": "… 続きは「메모 보기」にあるよ。"}
+REMINDER = {"ko": "알림", "ja": "お知らせ"}
+REMINDER_GONE = {"ko": "지운 알림", "ja": "消したお知らせ"}
+REMINDER_PROBLEMS = {
+    "past": {
+        "ko": "그 시각은 벌써 지났어. 언제 알려 줄까?",
+        "ja": "その時間はもう過ぎてるよ。いつ知らせようか？",
+    },
+    "unclear": {
+        "ko": "알림을 맞추지 못했어. 언제, 무엇을 알려 줄지 다시 말해 줄래?",
+        "ja": "お知らせをセットできなかったよ。いつ、何を知らせるか、もう一度言ってくれる？",
+    },
+    "unknown": {
+        "ko": "그 알림을 찾지 못했어. 어떤 알림이야?",
+        "ja": "そのお知らせが見つからなかったよ。どのお知らせ？",
+    },
+    "unsaved": {"ko": "알림 목록을 저장하지 못했어.", "ja": "お知らせを保存できなかったよ。"},
+}
+LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
+REMINDER_LINES = 5  # The bubble shows no more of them.
+AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
+REMINDER_SECONDS = 60  # The user may not be looking when it is time.
+REMINDER_WAIT_SECONDS = 60  # The voice may still be loading. Later the bubble has to do.
 # Said when Claude has no words for it, because the user counts on this one.
 TOO_LONG = {
     "game": {
@@ -93,6 +117,8 @@ class Pet(QObject):
         self.voice = Worker()
         self.watcher = Watcher()
         self.settings = SettingsWindow()
+        self.reminders = Reminders()
+        self.reminder_list = RemindersWindow(self.reminders)
         self._ears_ready = self._voice_ready = self._greeted = False
         self._ears_news_waits = False
         self._watching = False  # It sees the screen with every question until it falls asleep.
@@ -110,6 +136,9 @@ class Pet(QObject):
         self._told_tenth = -1
         self._told_at = 0.0
         self._answer = self._memo = ""  # What it says, and what the bubble shows below that.
+        self._answer_seconds = ANSWER_SECONDS
+        self._reminded = ""  # What it has just reminded the user of, until Claude knows it.
+        self._due_since: float | None = None
         self._open_until = 0.0
         self._reader_seen = 0  # Checks in a row that found a screen reader.
         self._less_time = False  # Because of a screen reader.
@@ -119,13 +148,16 @@ class Pet(QObject):
         self._talk_on = QTimer(self, singleShot=True)
         self._talk_on.timeout.connect(self._fall_asleep)
         self._forget = QTimer(self, singleShot=True, interval=FORGET_MS)
-        self._forget.timeout.connect(self.brain.start)
+        self._forget.timeout.connect(self._on_forget)
         self._new_topic = self._rename_after_answer = False
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
         self._check_reader = QTimer(self, interval=READER_CHECK_MS)
         self._check_reader.timeout.connect(self._look_for_reader)
         self._check_reader.start()
+        self._check_reminders = QTimer(self, interval=1000)
+        self._check_reminders.timeout.connect(self._look_for_reminders)
+        self._check_reminders.start()
 
         self.ears.loading.connect(lambda done, total: self._on_loading("ears", done, total))
         self.ears.ready.connect(self._on_ears_ready)
@@ -135,6 +167,7 @@ class Pet(QObject):
         self.ears.failed.connect(self._on_ears_failed)
         self.brain.answered.connect(self._on_answered)
         self.brain.noted.connect(self._on_noted)
+        self.brain.arranged.connect(self._on_arranged)
         self.brain.searching.connect(self._on_searching)
         self.brain.wants_to_look.connect(self._on_wants_to_look)
         self.brain.kept_quiet.connect(self._on_kept_quiet)
@@ -155,6 +188,7 @@ class Pet(QObject):
         self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
         self._stop_looking.setEnabled(False)
         self.menu.addAction("메모 보기", self._show_memos)
+        self.menu.addAction("알림 보기", self._show_reminders)
         records = self.menu.addMenu("활동 기록")
         self._recording = records.addAction("기록하기", self._toggle_recording)
         self._recording.setCheckable(True)
@@ -296,6 +330,8 @@ class Pet(QObject):
         hello = f"준비됐어! '{self._how_to_call()}' 하고 불러 줘."
         if self._voice_problem:
             hello += f" 목소리는 못 내서 글로만 답할게. {self._voice_problem}"
+        if self.reminders.lost:
+            hello += " 맞춰 둔 알림은 읽지 못했어. 다시 맞춰 줘."
         self.bubble.say(hello, reading_seconds(hello))
 
     # Conversation
@@ -374,8 +410,9 @@ class Pet(QObject):
         else:
             self.bubble.say("…", aloud=True)
         may_look = self._may_look and not picture
-        self.brain.ask(Question(text, language, picture, self._new_topic, may_look))
-        self._new_topic = False
+        known = self.reminders.for_claude(), self._reminded
+        self.brain.ask(Question(text, language, picture, self._new_topic, may_look, *known))
+        self._new_topic, self._reminded = False, ""
 
     def _look(self, text: str) -> str | None:
         """A picture of the screen, but only from a request to look until the end of that conversation."""
@@ -479,18 +516,88 @@ class Pet(QObject):
 
     def _on_noted(self, text: str, memo: str) -> None:
         self._brain_problem = None
+        problem, shown = self._keep_memo(memo)
+        self._reply(problem or text, shown)
+
+    def _keep_memo(self, memo: str) -> tuple[str, str]:
+        """What to say when it went wrong, and what the bubble shows."""
         language = self.ears.language
         try:
             memos.save(memo)
         except OSError as problem:
-            self._reply(MEMO_FAILED[language], f"\n\n{NOT_SAVED[language]}: {problem.strerror or problem}")
-            return
+            return MEMO_FAILED[language], f"\n\n{NOT_SAVED[language]}: {problem.strerror or problem}"
         start = "\n".join(memo.splitlines()[:MEMO_LINES])[:MEMO_LETTERS].rstrip()
-        self._reply(text, f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}")
+        return "", f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}"
 
-    def _reply(self, text: str, memo: str = "", aloud: bool = True) -> None:
+    def _on_arranged(self, text: str, plan: Plan, memo: str) -> None:
+        self._brain_problem = None
+        problem, shown = self._arrange(plan)
+        if memo:
+            memo_problem, memo_shown = self._keep_memo(memo)
+            problem, shown = f"{problem} {memo_problem}".strip(), shown + memo_shown
+        self._reply(problem or text, shown)
+
+    def _arrange(self, plan: Plan) -> tuple[str, str]:
+        """What to say when it went wrong, and what the bubble shows."""
+        language, reason = self.ears.language, ""
+        if not plan.problem:
+            try:
+                added, removed = self.reminders.apply(plan)
+                return "", self._list(REMINDER_GONE, removed) + self._list(REMINDER, added)
+            except KeyError:
+                plan.problem = "unknown"
+            except OSError as problem:
+                plan.problem = "unsaved"
+                reason = f"\n\n{NOT_SAVED[language]}: {problem.strerror or problem}"
+        return REMINDER_PROBLEMS[plan.problem][language], reason
+
+    def _list(self, title: dict[str, str], reminders: list[Reminder]) -> str:
+        language = self.ears.language
+        lines = [
+            f"{title[language]}: {reminder.about} — {describe(reminder, language)}" for reminder in reminders
+        ]
+        if len(lines) > REMINDER_LINES:
+            lines[REMINDER_LINES:] = [AND_MORE[language].format(len(lines) - REMINDER_LINES)]
+        return "\n\n" + "\n".join(lines) if lines else ""
+
+    def _look_for_reminders(self) -> None:
+        now = datetime.now()
+        if not self.reminders.is_due(now):
+            self._due_since = None
+            return
+        if self._due_since is None:
+            self._due_since = time.monotonic()
+        if self.state in ("thinking", "talking"):
+            return
+        if self.state == "open" and (self._hearing or self._greet.isActive()):
+            return
+        voice_loads = self.voice.running and not (self._voice_ready or self._voice_problem)
+        if voice_loads and time.monotonic() - self._due_since < REMINDER_WAIT_SECONDS:
+            return
+        if due := self.reminders.take_due(now):
+            self._remind(due, now)
+
+    def _remind(self, due: list[Reminder], now: datetime) -> None:
+        late = [reminder for reminder in due if now - reminder.at >= LATE]
+        lines = [reminder.say for reminder in due if reminder not in late]
+        if late:
+            language = "ja" if is_japanese(late[0].say) else "ko"
+            lines += [LATE_NEWS[language], *(reminder.say for reminder in late)]
+        self._reminded = ", ".join(reminder.about for reminder in due)
+        self.window.hop()
+        self.tray.showMessage(f"{self._names['ko']}: 알림", self._reminded)
+        # Nobody expects a voice now, so it leaves the words to a screen reader.
+        self._reply(
+            " ".join(lines), self._list(REMINDER, due), REMINDER_SECONDS, aloud=not screen_reader_running()
+        )
+
+    def _on_forget(self) -> None:
+        self._reminded = ""
+        self.brain.start()
+
+    def _reply(self, text: str, memo: str = "", seconds: float = ANSWER_SECONDS, aloud: bool = True) -> None:
         self._talk_on.stop()
-        self._answer, self._memo = text, memo
+        self._answer, self._memo, self._answer_seconds = text, memo, seconds
         self._set_state("talking")
         if self._voice_ready and aloud:
             self._say(text)
@@ -505,7 +612,7 @@ class Pet(QObject):
         self.window.set_mouth(0)
         shown = self._answer + self._memo
         reading = reading_seconds(shown)
-        self.bubble.say(shown, reading + ANSWER_SECONDS)
+        self.bubble.say(shown, reading + self._answer_seconds)
         self._listen_after(reading)
 
     def _listen_after(self, reading: float) -> None:
@@ -534,7 +641,7 @@ class Pet(QObject):
             shown = self._answer + self._memo
             reading = reading_seconds(shown) if self._memo else 0  # The voice did not read the memo.
             if self.bubble.text == shown:
-                self.bubble.say(shown, max(reading, ANSWER_SECONDS), aloud=True)
+                self.bubble.say(shown, max(reading, self._answer_seconds), aloud=True)
                 if self._memo:
                     announce(self.bubble, self._memo.strip())
             self._listen_after(reading)
@@ -568,7 +675,7 @@ class Pet(QObject):
             self._reply(SEARCH_FAILED[self.ears.language], f"\n\n{reason}")
             return
         self._watch(False)
-        self._answer, self._memo = reason, ""
+        self._answer, self._memo, self._answer_seconds = reason, "", ANSWER_SECONDS
         self._set_state("talking")
         self._show_only()  # And stay awake, so that the user can simply say it again.
 
@@ -625,6 +732,11 @@ class Pet(QObject):
             memos.show()
         except OSError as problem:
             self.bubble.say(f"메모 폴더를 열지 못했어. {problem.strerror or ''}".strip(), 8)
+
+    def _show_reminders(self) -> None:
+        self.reminder_list.show()
+        self.reminder_list.raise_()
+        self.reminder_list.activateWindow()
 
     def _toggle_recording(self) -> None:
         on = self._recording.isChecked()

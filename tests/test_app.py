@@ -2,6 +2,7 @@
 
 import io
 import sys
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import app, pet_window, settings
 from my_pet_agent.call import is_call
+from my_pet_agent.reminders import Plan, Reminder, describe
 from my_pet_agent.watcher import FREE, Moment
 
 
@@ -43,6 +45,7 @@ class FakeEars(QObject):
 class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
     noted, searching, wants_to_look = Signal(str, str), Signal(str), Signal()
+    arranged = Signal(str, object, str)
     kept_quiet = Signal()
 
     def __init__(self, names):
@@ -54,6 +57,7 @@ class FakeBrain(QObject):
         self.pictures = []
         self.new_topics = []
         self.may_look = []
+        self.reminders = []
         self.first = []
         self.shown = []
         self.forgotten = 0
@@ -73,6 +77,7 @@ class FakeBrain(QObject):
         self.pictures.append(question.picture)
         self.new_topics.append(question.new_topic)
         self.may_look.append(question.may_look)
+        self.reminders.append((question.reminders, question.reminded))
         self.first.append(question.first)
 
     def show(self, picture):
@@ -1186,6 +1191,219 @@ def test_a_stored_name_is_used_from_the_start(new_pet):
     pet = app.Pet()
     assert pet.window.windowTitle() == pet.brain.names["ko"] == "초코"
     assert is_call("초코, 뭐 해?")
+
+
+def reminder(about="약 먹기", say="약 먹자!", minutes=60, repeat=""):
+    at = datetime.now() + timedelta(minutes=minutes)
+    return Reminder(about, say, at, repeat, at)
+
+
+def set_reminder(pet, *args, **more):
+    ((added,), _) = pet.reminders.apply(Plan(add=[reminder(*args, **more)]))
+    return added
+
+
+@pytest.fixture
+def notes(pet, monkeypatch):
+    """What Windows shows apart from the pet."""
+    notes = []
+    monkeypatch.setattr(pet.tray, "showMessage", lambda title, text: notes.append((title, text)))
+    return notes
+
+
+def test_a_reminder_is_set_before_the_pet_says_so(pet):
+    pet.ears.heard.emit("모모, 한 시간 뒤에 약 먹으라고 알려 줘", "ko")
+    assert pet.brain.reminders == [("없음", "")]
+    pet.brain.arranged.emit("응, 알려 줄게!", Plan(add=[reminder()]), "")
+    (added,) = pet.reminders.all()
+    assert pet.voice.said == ["응, 알려 줄게!"]
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == f"응, 알려 줄게!\n\n알림: 약 먹기 — {describe(added)}"
+
+
+def test_a_reminder_is_changed_and_a_memo_kept_in_one_answer(pet, tmp_path):
+    old = set_reminder(pet)
+    pet.ears.heard.emit("モモちゃん、薬を二時間後にして、メモもして", "ja")
+    assert pet.brain.reminders == [(pet.reminders.for_claude(), "")]
+    pet.brain.arranged.emit("うん！", Plan(add=[reminder("薬", minutes=120)], remove={old.id}), "薬")
+    (new,) = pet.reminders.all()
+    assert pet._memo.strip().split("\n\n") == [
+        f"消したお知らせ: 약 먹기 — {describe(old, 'ja')}",
+        f"お知らせ: 薬 — {describe(new, 'ja')}",
+        "メモ: 薬",
+    ]
+    assert len(list((tmp_path / "memos").iterdir())) == 1
+
+
+@pytest.mark.parametrize("problem", ["past", "unclear", "unknown", "unsaved"])
+def test_the_pet_never_promises_a_reminder_it_did_not_set(pet, problem, monkeypatch):
+    plan = Plan(add=[reminder()], problem=problem if problem in ("past", "unclear") else "")
+    if problem == "unknown":
+        plan.remove = {9}
+    if problem == "unsaved":
+        monkeypatch.setattr(pet.reminders, "_save", lambda _: (_ for _ in ()).throw(OSError(28, "꽉 참")))
+    pet.ears.heard.emit("모모, 알려 줘", "ko")
+    pet.brain.arranged.emit("응, 알려 줄게!", plan, "")
+    assert pet.voice.said == [app.REMINDER_PROBLEMS[problem]["ko"]]
+    assert pet._memo == ("\n\n저장 안 된 이유: 꽉 참" if problem == "unsaved" else "")
+    assert pet.reminders.all() == []
+
+
+def test_a_long_list_of_reminders_is_cut_short(pet):
+    plan = Plan(add=[reminder(f"{number}번째") for number in range(7)])
+    pet.ears.heard.emit("모모, 알려 줘", "ko")
+    pet.brain.arranged.emit("응!", plan, "")
+    lines = pet._memo.strip().splitlines()
+    assert (len(lines), lines[-1]) == (app.REMINDER_LINES + 1, "… 그 밖에 2개")
+
+
+def test_the_pet_speaks_up_when_it_is_time(pet, notes):
+    pet._look_for_reminders()
+    due = set_reminder(pet, minutes=0)
+    assert pet.state == "idle"
+    pet._look_for_reminders()
+    assert pet.voice.said == ["약 먹자!"]
+    assert pet._memo == f"\n\n알림: 약 먹기 — {describe(due)}"
+    assert notes == [("모모: 알림", "약 먹기")]
+    pet._look_for_reminders()
+    assert len(notes) == 1
+    pet.voice.event.emit("started", None)
+    pet.voice.event.emit("finished", None)
+    assert 59_000 < pet.bubble._hide.remainingTime() <= 60_000  # The user may be away for a moment.
+    finish(pet._listen_again)
+    pet.ears.heard.emit("십 분 뒤에 다시 알려 줘", "ko")  # Without the name.
+    pet.brain.answered.emit("응!")
+    pet.voice.event.emit("started", None)
+    pet.voice.event.emit("finished", None)
+    assert pet.bubble._hide.remainingTime() <= 8000
+    finish(pet._listen_again)
+    pet.ears.heard.emit("고마워", "ko")
+    assert pet.brain.reminders == [("없음", "약 먹기"), ("없음", "")]
+
+
+def test_a_reminder_is_not_just_told_any_more_in_a_new_conversation(pet, notes):
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    finish(pet._talk_on)
+    started = pet.brain.started
+    finish(pet._forget)
+    assert pet.brain.started == started + 1
+    pet.ears.heard.emit("모모, 안녕", "ko")
+    assert pet.brain.reminders == [("없음", "")]
+
+
+def test_a_reminder_does_not_interrupt(pet, notes):
+    set_reminder(pet, minutes=0)
+
+    def is_quiet():
+        pet._look_for_reminders()
+        return notes == []
+
+    pet.ears.speaking.emit()
+    pet.ears.heard.emit("모모", "ko")
+    assert is_quiet()  # The rest of the sentence may follow.
+    finish(pet._greet)
+    assert is_quiet()
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    pet.ears.speaking.emit()
+    assert is_quiet()
+    pet.ears.heard.emit("오늘 뭐 했어?", "ko")
+    assert is_quiet()
+    pet.brain.answered.emit("놀았어!")
+    assert is_quiet()
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "open"
+    assert not is_quiet()
+    assert pet.voice.said[-1] == "약 먹자!"
+
+
+def test_talk_that_is_not_for_the_pet_does_not_hold_a_reminder_back(pet, notes):
+    pet.ears.speaking.emit()  # A video, for example.
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    assert len(notes) == 1
+
+
+def test_a_noise_does_not_hold_a_reminder_back(pet, notes):
+    pet.ears.heard.emit("모모", "ko")
+    finish(pet._greet)
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    set_reminder(pet, minutes=0)
+    pet.ears.speaking.emit()
+    pet.ears.quiet.emit()
+    pet._look_for_reminders()
+    assert len(notes) == 1
+
+
+def test_what_was_missed_is_told_late(pet, notes):
+    set_reminder(pet, "빨래", "빨래 꺼내자!", minutes=-120)
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    assert pet.voice.said == ["약 먹자! 늦었지만 알려 줄게. 빨래 꺼내자!"]
+    set_reminder(pet, "薬", "薬の時間だよ！", minutes=-120)
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    pet._look_for_reminders()
+    assert pet.voice.said[-1] == "遅くなったけど、お知らせだよ。 薬の時間だよ！"
+
+
+def test_a_reminder_does_not_talk_over_a_screen_reader(pet, notes, monkeypatch):
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    due = set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    assert pet.voice.said == []
+    assert pet.bubble.text == f"약 먹자!\n\n알림: 약 먹기 — {describe(due)}"
+
+
+def test_a_reminder_waits_for_the_voice_but_not_forever(new_pet, monkeypatch):
+    shown = []
+    monkeypatch.setattr(new_pet.tray, "showMessage", lambda *note: shown.append(note))
+    clock = [1000.0]
+    monkeypatch.setattr(app.time, "monotonic", lambda: clock[0])
+    set_reminder(new_pet, minutes=0)
+    new_pet._look_for_reminders()
+    clock[0] += app.REMINDER_WAIT_SECONDS - 1
+    new_pet._look_for_reminders()
+    assert shown == []
+    clock[0] += 1
+    new_pet._look_for_reminders()
+    assert len(shown) == 1
+    assert new_pet.bubble.text.startswith("약 먹자!\n\n알림: 약 먹기")
+    assert 60_000 < new_pet.bubble._hide.remainingTime()
+
+
+@pytest.mark.parametrize("rests", ["listening off", "settings open"])
+def test_a_reminder_comes_while_the_pet_does_not_listen(pet, notes, rests):
+    if rests == "listening off":
+        pet._listening.trigger()
+    else:
+        pet._open_settings()
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    assert pet.voice.said == ["약 먹자!"]
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "idle"
+    assert pet.ears.covered
+
+
+def test_the_pet_tells_when_it_lost_its_reminders(new_pet):
+    new_pet.reminders.lost = True
+    new_pet.ears.ready.emit()
+    new_pet.voice.event.emit("ready", None)
+    assert new_pet.bubble.text.endswith("맞춰 둔 알림은 읽지 못했어. 다시 맞춰 줘.")
+
+
+def test_the_menu_shows_the_reminders(pet):
+    (action,) = [action for action in pet.menu.actions() if action.text() == "알림 보기"]
+    action.trigger()
+    assert pet.reminder_list.isVisible()
+    pet.reminder_list.close()
 
 
 LONG_GAME = Moment("game", "사용자가 3시간 동안 쉬지 않고 하는 중인 것: 게임(Game)")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from my_pet_agent import claude_code, memos
+from my_pet_agent import claude_code, memos, reminders
 from my_pet_agent.call import is_japanese
 
 ANSWER_TIMEOUT_MS = 30_000
@@ -21,11 +21,15 @@ ANSWER_IN = {"ko": "한국어로 답하기", "ja": "日本語で答える"}
 NO_PICTURE = "지금은 화면을 못 봐"  # Worded so that it sounds right even when the pet repeats it.
 MEMO_DONE = {"ko": "응, 적어 뒀어!", "ja": "うん、メモしたよ！"}
 MEMO_EMPTY = {"ko": "뭐라고 적을까?", "ja": "何て書こうか？"}
+REMINDER_DONE = {"ko": "응, 알겠어!", "ja": "うん、わかった！"}
 CHANGES = Path(__file__).with_name("CHANGELOG.md")
 CHANGES_TOLD = 12  # The latest ones. The prompt goes out with every question.
+REMINDERS = "알림 목록"
+REMINDED = "방금 네가 알려 준 알림"
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
 FIRST_WORDS = "먼저 말 걸기"
 LOOK = re.compile("<[ /]*look[ /]*>", re.IGNORECASE)  # Claude answers this when it needs to see the screen.
+# With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
 # First words are between these, because Claude sometimes thinks aloud around them.
 SAY = re.compile("<[ ]*say[ ]*>(.*?)(?:<[ /]*say[ ]*>|$)", re.IGNORECASE | re.DOTALL)
@@ -59,7 +63,8 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
 - 찾아보기: 날씨, 소식, 가격, 일정, 영업시간, 최신 버전처럼 때마다 바뀌는 것이나
   네가 확실히 모르는 사실을 물으면, 찾아 달라는 말이 없어도 말없이 바로 WebSearch로 한 번만 찾아봐.
   찾아봐도 되는지 묻지 마.
-  잡담, 기분, 의견, 추천, 네가 잘 아는 것은 찾지 말고 바로 답해. 다만 찾아 달라고 하면 찾아봐.
+  인사, 잡담, 기분, 의견, 추천, 네가 잘 아는 것은 찾지 말고 바로 답해. "고마워", "나 치킨 먹었어"처럼
+  묻지 않는 말도 그래. 다만 찾아 달라고 하면 찾아봐.
   찾지 않았으면 찾지 않았다는 말은 꺼내지 마.
   "그거 찾아봐 줘"는 방금 이야기한 것이나 화면에 보이는 것을 말해. 화면 어디에 있는지
   찾아 달라는 말이면 화면만 봐.
@@ -76,10 +81,33 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   무엇을 적을지 모르면 메모를 붙이지 말고 물어봐.
 - 메모를 붙이지 않았으면 적어 뒀다고 말하지 마. 남긴 메모를 다시 보거나 고치거나 지울 수도 없어.
   그건 사용자가 너나 작업 표시줄의 네 아이콘을 오른쪽 클릭하고 "메모 보기"를 골라서 해.
+- 알림: 언제 또는 얼마 뒤에 알려 달라거나 깨워 달라고 하거나, 때를 말하면서 잊으면 안 된다는 뜻을 비치면
+  대답 뒤에 이렇게 붙여. 그러면 그때 네가 먼저 말하게 돼. 때를 말했으면 메모 대신 알림이야.
+  때도 알려 달라는 말도 없이 "우유 사는 거 까먹으면 안 되는데"처럼 말하면 되묻지 말고 메모해.
+  "내일 세 시에 회의 있어"처럼 할 일을 이야기할 뿐이거나 메모해 달라고 하면 붙이지 마.
+  <remind>{{"when": "2026-12-28 08:00", "repeat": "", "about": "약 먹기", "say": "약 먹자!"}}</remind>
+  when: 대괄호의 지금 시각을 보고 정한 날짜와 24시간제 시각. "십 분 뒤"처럼 지금부터 세는 말이면
+  "+10m", "+2h", "+30s"처럼 써. 오전인지 오후인지 말하지 않으면 지금부터 먼저 오는 쪽이야.
+  다만 새벽 한 시에서 다섯 시 사이는 새벽이라고 할 때만 골라. 미리 알려 달라고 할 때만 앞당겨.
+  repeat: 한 번이면 "", 매일 "daily", 평일 "weekdays", 주말 "weekends", 요일마다 "mon,wed", 매달 "monthly",
+  매년 "yearly", 몇 분이나 몇 시간마다 "30m", "2h". 되풀이한다는 말이 없으면 "".
+  about: 무엇을 위한 알림인지 짧게. say: 그때 네가 소리 내어 할 말 한 문장. 둘 다 지금 답하는 언어로 써.
+  언제인지, 무엇을 위한 것인지 모르면 붙이지 말고 모르는 것만 물어봐. 타이머는 무엇을 위한 것인지 묻지 마.
+  대답에서는 언제 알려 줄지 오전인지 오후인지까지 짧게 말해.
+- 대괄호의 "{reminders}"은 지금 맞춰 둔 알림 전부야. 새 목록이 오면 앞의 목록은 잊어.
+  알림을 지워 달라면 "약 먹는 알림 지웠어!"처럼 답하고 그 번호로 <unremind>3</unremind>, 여러 개면
+  <unremind>3,4</unremind>를 붙여. 알림을 맞추고 바꾸고 지우는 것은 이렇게 붙이기만 하면 돼. 찾아보지 마.
+  "아니, 여덟 시 반으로"처럼 시각이나 내용을 바꿔 달라면 목록의 번호로 <unremind>3</unremind>을 붙이고
+  바로 이어서 새 <remind>를 붙여. 어느 것인지 모르면 물어봐.
+  <remind>나 <unremind>를 붙이지 않았으면 맞췄거나 지웠다고 말하지 마.
+  목록에 무엇이 있는지 물으면 번호 없이 말해. 사용자가 네 아이콘을 오른쪽 클릭하고 "알림 보기"를 골라도 돼.
+- 대괄호에 "{reminded}"이 있으면 방금 네가 그 알림을 말해 준 거야. 다시 알려 달라거나 조금 있다 하겠다고
+  하면 같은 내용으로 새 <remind>를 붙여.
 - 대괄호에 "{new_topic}"이 있으면 사용자가 한참 쉬었다가 새 이야기로 부른 거야. 지금 들은 말에만 답해.
   짧거나 뜻이 흐린 말을 앞 이야기에 끼워 맞추지 말고, 앞 화제를 먼저 꺼내거나 더 하자고 권하지도 마.
   앞 대화는 다 기억하고 있어. "아까 그거", "그럼 그건"처럼 사용자가 앞 이야기를 가리키면 거기에 이어서 답해.
-- 네가 할 수 있는 일은 한국어와 일본어로 이야기하기, 화면 보고 답하기, 웹에서 찾아보기, 메모 남기기야.
+- 네가 할 수 있는 일은 한국어와 일본어로 이야기하기, 화면 보고 답하기, 웹에서 찾아보기, 메모 남기기,
+  정한 때에 알려 주기야.
   사용자가 활동 기록을 켜 두면 게임이나 유튜브가 길어질 때, 쉬었다 돌아왔을 때 먼저 말도 걸어.
   이름과 목소리와 대화 언어는 사용자가 너나 네 아이콘을 오른쪽 클릭하고 "설정"을 골라서 바꿔.
 - 너에게 최근에 바뀐 점은 아래와 같아. 새것이 위에 있어.
@@ -99,7 +127,7 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   앱 이름은 프로그램 파일 이름이라 낯설 수 있어. 사람들이 부르는 이름으로 말하고, 모르는 것은 꺼내지 마.
 - 사용 기록은 그때 받은 요약이 전부야. 받은 적이 없는데 물어보면 너는 볼 수 없다고 하고,
   너를 오른쪽 클릭해서 "활동 기록"의 "활동 요약 보기"를 고르면 된다고 알려 줘.
-  앱을 켜거나 알림을 맞출 수도 없어. 할 수 있는 척하거나 모르는 것을 지어내지 마.
+  앱을 켤 수도 없어. 할 수 있는 척하거나 모르는 것을 지어내지 마.
 - 대괄호 안의 말은 참고용이야. 물어볼 때만, 대괄호를 옮기지 말고 네 말로 말해.
 """
 
@@ -111,12 +139,15 @@ class Question:
     picture: str | None = None  # The screen as a base64 JPEG when the pet may look at it.
     new_topic: bool = False  # The user came back after a pause.
     may_look: bool = True  # Claude may answer that it needs to see the screen.
+    reminders: str = ""  # All of them. Claude is told only when they are not what it knows already.
+    reminded: str = ""  # What the pet has just reminded the user of, without asking Claude.
     first: bool = False  # Nobody asked: the text says what goes on, and the pet speaks first.
 
 
 class Brain(QObject):
     answered = Signal(str)
     noted = Signal(str, str)  # An answer, and a memo that must be saved before the pet says so.
+    arranged = Signal(str, object, str)  # An answer, the reminders to change before it is true, and a memo.
     wants_to_look = Signal()  # Claude needs a picture of the screen: `show` one, or None when there is none.
     searching = Signal(str)  # Claude searches the web for these words before it answers.
     kept_quiet = Signal()  # Claude found nothing worth speaking first for.
@@ -134,6 +165,7 @@ class Brain(QObject):
         self._chat = None  # Marks the current conversation; events of earlier ones are ignored.
         self._process = None
         self._question: Question | None = None
+        self._reminders = ""  # What this conversation knows.
         self._lookups = 0
         self._too_long = QTimer(self, singleShot=True)
         self._too_long.timeout.connect(
@@ -152,6 +184,8 @@ class Brain(QObject):
             japanese=names["ja"],
             no_picture=NO_PICTURE,
             new_topic=NEW_TOPIC,
+            reminders=REMINDERS,
+            reminded=REMINDED,
             changes=latest_changes(),
             first_words=FIRST_WORDS,
         )
@@ -189,6 +223,7 @@ class Brain(QObject):
         if self._process is not None:
             claude_code.close_chat(self._process)
         self._chat = self._process = self._question = None
+        self._reminders = ""
 
     def _talk(self, chat) -> None:
         try:
@@ -213,7 +248,11 @@ class Brain(QObject):
         self._broke.emit(chat, CUT_OFF)
 
     def _send(self) -> None:
-        self._tell(_messages(self._question))
+        question = self._question
+        if question.reminders == self._reminders:
+            question = replace(question, reminders="")
+        self._reminders = self._question.reminders
+        self._tell(_messages(question))
 
     def _tell(self, messages: str) -> None:
         # A picture is larger than the pipe, so writing waits until Claude Code reads it.
@@ -278,13 +317,17 @@ class Brain(QObject):
         if question.first:
             said = SAY.search(text)
             text = said[1] if said else ""
-        answer, memo = memos.split(LOOK.sub(" ", SAY_TAG.sub(" ", text)))
+        text = LOOK.sub(" ", SAY_TAG.sub(" ", text))
+        text, plan = reminders.split(text, datetime.now())
+        answer, memo = memos.split(text)
         answer = speakable(answer)
-        if question.first:  # Nobody asked for a memo either.
+        if question.first:  # Nobody asked for a memo or a reminder either.
             if answer:
                 self.answered.emit(answer)
             else:
                 self.kept_quiet.emit()
+        elif plan:
+            self.arranged.emit(answer or REMINDER_DONE[language], plan, memo or "")
         elif memo:
             self.noted.emit(answer or MEMO_DONE[language], memo)
         elif memo is not None:  # "적어 뒀어" would not be true.
@@ -317,6 +360,10 @@ def _messages(question: Question) -> str:
         about.append(NO_PICTURE)
     if question.new_topic:
         about.append(NEW_TOPIC)
+    if question.reminded:
+        about.append(f"{REMINDED}: {question.reminded}")
+    if question.reminders:
+        about.append(f"{REMINDERS}: {question.reminders}")
     if question.first:
         about.append(FIRST_WORDS)
     text = f"[{', '.join(about)}] {question.text}"
