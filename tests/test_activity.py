@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -92,6 +93,26 @@ def test_everything_can_be_deleted(home, monkeypatch):
     (home / "activity" / "내 파일.txt").write_text("", encoding="utf-8")
     activity.delete_all()
     assert [file.name for file in (home / "activity").iterdir()] == ["내 파일.txt"]
+
+
+def test_a_file_that_is_open_elsewhere_does_not_keep_the_others(home, monkeypatch):
+    for days_ago in (40, 35, 31, 30):
+        use("Code", HOUR, days_ago=days_ago)
+    first, *_ = sorted((home / "activity").iterdir())
+    delete = Path.unlink
+
+    def unlink(file, **how):
+        if file == first:
+            raise PermissionError(13, "열려 있음")
+        delete(file, **how)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(PermissionError):
+        activity.forget_old(TODAY)
+    assert len(list((home / "activity").iterdir())) == 2
+    with pytest.raises(PermissionError):
+        activity.delete_all()
+    assert list((home / "activity").iterdir()) == [first]
 
 
 def test_nothing_happens_without_a_folder(home):

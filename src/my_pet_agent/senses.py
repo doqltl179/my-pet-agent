@@ -11,9 +11,15 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
-BROWSERS = ("chrome", "msedge", "firefox", "whale", "brave", "opera", "vivaldi")
+BROWSERS = (
+    *("chrome", "chromium", "msedge", "firefox", "whale", "brave", "opera", "vivaldi"),
+    *("arc", "librewolf", "waterfox", "zen", "floorp", "palemoon", "duckduckgo", "iexplore"),
+)
+# Its private windows say so in the title. In Chrome they look like any other window.
+TELLS_PRIVATE = ("msedge",)
 LOCK_SCREEN = ("lockapp", "logonui")
 TITLE_LETTERS = 200
+LONGEST_TITLE = 8192  # Edge writes at the very end that a window is private.
 # Edge writes how many other tabs there are after the page: "… - YouTube 외 페이지 3개 - Microsoft Edge".
 YOUTUBE = re.compile(r"(?:^| [-–—] )YouTube(?=$| [-–—] | (?:외|and|他) )")
 PRIVATE = re.compile("InPrivate|Incognito|Private Browsing|시크릿|사생활 보호|シークレット|プライベート")
@@ -58,17 +64,20 @@ def in_front() -> Seen | None:
     app = PureWindowsPath(path).stem
     if not app or process.value == os.getpid() or app.lower() in LOCK_SCREEN:
         return None
-    text = ctypes.create_unicode_buffer(512)
+    text = ctypes.create_unicode_buffer(LONGEST_TITLE)
     _user32.GetWindowTextW(window, text, len(text))
     return seen(path, text.value)
 
 
 def seen(path: str, title: str) -> Seen:
     app = PureWindowsPath(path).stem
+    browser, private = app.lower() in BROWSERS, bool(PRIVATE.search(title))
     kind = "game" if is_game(path) else "other"
-    if app.lower() in BROWSERS and YOUTUBE.search(title):
+    if browser and not private and YOUTUBE.search(title):
         kind = "youtube"
-    tidy = "" if PRIVATE.search(title) else COUNTER.sub("", _printable(title))[:TITLE_LETTERS].strip()
+    if private or (browser and app.lower() not in TELLS_PRIVATE):
+        title = ""
+    tidy = COUNTER.sub("", _printable(title))[:TITLE_LETTERS].strip()
     return Seen(_printable(app), tidy, kind)
 
 
@@ -132,7 +141,7 @@ def in_a_call() -> bool:
     """Whether another program uses the microphone. Games do not count: some hold it all the time."""
     try:
         users = _microphone_users()
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a method gave nothing.
         return True  # When Windows does not tell, the pet had better stay quiet.
     return any(user != os.getpid() and not is_game(_program(user)) for user in users)
 

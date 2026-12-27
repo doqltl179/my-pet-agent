@@ -11,7 +11,7 @@ from my_pet_agent import activity, senses, settings
 EVERY = timedelta(seconds=5)
 SAVE_EVERY = timedelta(minutes=5)
 AWAY = timedelta(minutes=5)  # Without a key or mouse movement for this long, nobody is there.
-HANDS_OFF = timedelta(hours=3)  # Unless a video plays, but not even then after this long.
+HANDS_OFF = timedelta(hours=3)  # Unless a program keeps the screen on, but not even then after this long.
 BREAK = timedelta(minutes=10)  # After a pause this long, a game counts from the beginning again.
 SETTLED = timedelta(minutes=1)  # Right after coming back, the user is still looking around.
 WELCOME = timedelta(minutes=5)  # Later than this, the user has found something to do.
@@ -50,6 +50,7 @@ class Watcher(QObject):
         self._pending: Counter = Counter()
         self._streaks: dict[str, Streak] = {}
         self._back: datetime | None = None  # When the user came back, until a moment comes of it.
+        self._facts: str | None = None  # What to tell Claude about that, once it is known.
         self._spoken: list[datetime] = []
         self._suggested = datetime.min
         self._told_problem = False
@@ -64,7 +65,11 @@ class Watcher(QObject):
         now = now or datetime.now()
         self._keeps_titles, self._speaks = settings.is_on("record_titles"), settings.is_on("speak_first")
         self._limits = {kind: settings.hours(kind) * 3600 for kind in settings.HOURS}
-        self._spoken = self._spoken or activity.spoken(now.date())  # From before the pet was started again.
+        if not self._spoken:  # The pet may have spoken before it was started again.
+            try:
+                self._spoken = activity.spoken(now.date())
+            except OSError:  # Open in another program.
+                pass
         self._looked = self._begun = self._here = now
         self._back = None
         self._told_problem = False
@@ -74,16 +79,21 @@ class Watcher(QObject):
         self.save()
         self._clock.stop()
 
+    @property
+    def recording(self) -> bool:
+        return self._clock.isActive()
+
     def look(self, now: datetime) -> None:
         passed, self._looked = now - self._looked, now
-        if now - self._begun >= SAVE_EVERY or now.date() != self._begun.date():
+        # The clock of the PC may also be set back.
+        if not timedelta(0) <= now - self._begun < SAVE_EVERY or now.date() != self._begun.date():
             self.save()
         if not self._pending:
             self._begun = now
         seen, still = senses.in_front(), timedelta(seconds=senses.seconds_without_input())
         if seen is None:
             return
-        if seen.kind != "other" and still < HANDS_OFF and senses.screen_kept_on():
+        if AWAY <= still < HANDS_OFF and senses.screen_kept_on():
             still = timedelta(0)
         if still >= AWAY:
             return
@@ -91,7 +101,7 @@ class Watcher(QObject):
         used = min(max(passed, timedelta(0)), 2 * EVERY).total_seconds()
         self._pending[seen.app, seen.kind, seen.title if self._keeps_titles else ""] += used
         if now - still - self._here > BREAK:
-            self._back = now
+            self._back, self._facts = now, None
         self._here = now - still
         if seen.kind in self._limits:
             self._back = None
@@ -107,15 +117,23 @@ class Watcher(QObject):
         elif self._back and now - self._back > WELCOME:
             self._back = None
         elif self._back and now - self._back >= SETTLED > still and self._may_suggest(now):
-            self.save()
-            if summary := activity.for_claude(now.date()):
-                facts = f"사용자가 자리를 비웠다가 방금 돌아옴. {FOR_CHOOSING}\n{summary}"
-                self.moment.emit(Moment(FREE, facts))
+            if self._facts is None:  # Reading a month takes a moment, and the pet may be busy for minutes.
+                self._facts = self._summary(now)
+            if self._facts:
+                self.moment.emit(Moment(FREE, self._facts))
             else:
                 self._back = None
 
+    def _summary(self, now: datetime) -> str:
+        self.save()
+        try:
+            times = activity.for_claude(now.date())
+        except OSError:  # Open in another program.
+            return ""
+        return times and f"사용자가 자리를 비웠다가 방금 돌아옴. {FOR_CHOOSING}\n{times}"
+
     def take(self, moment: Moment, now: datetime | None = None) -> None:
-        """The pet is about to speak, so this moment does not come again."""
+        """The pet has thought about this moment, so it does not come again."""
         if moment.kind == FREE:
             self._back = None
             self._suggested = now or datetime.now()
@@ -125,7 +143,7 @@ class Watcher(QObject):
     def spoke(self, moment: Moment, now: datetime | None = None) -> None:
         now = now or datetime.now()
         self._spoken.append(now)
-        if self._clock.isActive():  # The user may have turned the records off in the meantime.
+        if self.recording:  # The user may have turned the records off in the meantime.
             self._write(now, [{"said": moment.kind}])
 
     def save(self) -> None:

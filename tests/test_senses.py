@@ -49,13 +49,20 @@ def test_games_and_youtube_are_told_apart(path, title, kind):
         ("a\nb\u2028c", "a b c"),  # Each record is one line.
         ("반쪽 \ud83d", "반쪽"),  # Half an emoji cannot be written to a file.
         ("가" * 500, "가" * senses.TITLE_LETTERS),
-        ("비밀 - Chrome(시크릿 모드)", ""),
         ("비밀 - [InPrivate] - Microsoft Edge", ""),
-        ("비밀 — Mozilla Firefox 사생활 보호 모드", ""),
+        ("고양이 - YouTube - [InPrivate] - Microsoft Edge", ""),
+        ("비밀" * 2000 + " - [InPrivate] - Microsoft Edge", ""),
     ],
 )
 def test_titles_are_tidied_and_private_ones_dropped(title, kept):
-    assert senses.seen(CHROME, title) == Seen("chrome", kept, "other")
+    assert senses.seen(EDGE, title) == Seen("msedge", kept, "other")
+
+
+@pytest.mark.parametrize("browser", ["chrome", "firefox", "whale", "Arc"])
+def test_no_titles_from_browsers_whose_private_windows_look_like_others(browser):
+    path = rf"C:\Apps\{browser}.exe"
+    assert senses.seen(path, "비밀 - Chrome") == Seen(browser, "", "other")
+    assert senses.seen(path, "고양이 - YouTube - Chrome") == Seen(browser, "", "youtube")
 
 
 @pytest.mark.parametrize(

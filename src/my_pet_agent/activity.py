@@ -92,18 +92,30 @@ def show(today: date) -> None:
 
 def forget_old(today: date) -> None:
     """Delete the records whose time is over, and the summary, which may tell about such a day."""
-    for file in _files():
-        try:
-            old = date.fromisoformat(file.stem) < today - timedelta(days=KEEP_DAYS)
-        except ValueError:
-            old = file.name == SUMMARY and date.fromtimestamp(file.stat().st_mtime) < today
-        if old:
-            file.unlink()
+    first = f"{today - timedelta(days=KEEP_DAYS)}"
+
+    def is_old(file: Path) -> bool:
+        if file.name == SUMMARY:
+            return date.fromtimestamp(file.stat().st_mtime) < today
+        return file.stem < first
+
+    _delete(filter(is_old, _files()))
 
 
 def delete_all() -> None:
-    for file in _files():
-        file.unlink()
+    _delete(_files())
+
+
+def _delete(files: Iterable[Path]) -> None:
+    """Delete all that can be deleted, even when one of them is open in another program."""
+    problem = None
+    for file in files:
+        try:
+            file.unlink(missing_ok=True)
+        except OSError as error:
+            problem = error
+    if problem:
+        raise problem
 
 
 def about(seconds: float) -> str:

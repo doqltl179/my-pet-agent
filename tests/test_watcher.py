@@ -107,9 +107,10 @@ def test_time_away_does_not_count(day):
 def test_a_video_needs_no_hands(day):
     day.screen_on = True
     day.do(VIDEO, hands=False, minutes=90)
-    day.do(WORK, hands=False, minutes=90)  # Something keeps the screen on, but this is no video.
-    assert recorded(day) == {("chrome", VIDEO.title): 5400}
-    day.still = 0
+    day.do(WORK, hands=False, minutes=60)  # Any player, or a talk to listen to.
+    day.do(WORK, minutes=10)
+    assert recorded(day) == {("chrome", VIDEO.title): 5400, ("Code", "보고서"): 4200}
+    assert day.moments == []  # The user was there all the time.
     day.do(VIDEO, hands=False, hours=5)  # Fell asleep.
     assert recorded(day)["chrome", VIDEO.title] in range(5400 + 3 * 3600 - 10, 5400 + 3 * 3600 + 1)
 
@@ -208,6 +209,37 @@ def test_coming_back_is_a_moment_for_a_suggestion(day):
     assert moment.kind == FREE
     assert "오늘: Code 1시간" in moment.facts
     assert WORK.title not in moment.facts
+
+
+def test_the_month_is_read_once_for_each_return(day, monkeypatch):
+    read, summary = [], activity.for_claude
+    monkeypatch.setattr(activity, "for_claude", lambda today: read.append(today) or summary(today))
+    day.takes = False
+    day.do(WORK, hours=2)
+    come_back(day)
+    assert len(day.moments) > 5
+    assert len(read) == 1
+    come_back(day)
+    assert len(read) == 2
+
+
+def test_records_that_cannot_be_read_do_not_stop_the_pet(day, monkeypatch):
+    def fail(*_):
+        raise PermissionError(13, "열려 있음")
+
+    day.do(WORK, hours=2)
+    monkeypatch.setattr(activity, "_read", fail)
+    day.watcher.start(day.now)
+    come_back(day)
+    assert day.watcher.recording
+    assert day.moments == []
+
+
+def test_records_are_written_even_when_the_clock_is_set_back(day):
+    day.do(WORK, minutes=2)
+    day.now -= timedelta(hours=1)
+    day.do(WORK, minutes=1)
+    assert activity._times([NOON.date()]).total() >= 120
 
 
 def test_nothing_is_suggested_without_records(day):
