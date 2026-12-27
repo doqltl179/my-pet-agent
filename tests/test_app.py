@@ -124,7 +124,7 @@ def test_a_call_is_answered_with_voice_and_bubble(pet):
     assert pet.bubble.text == "너 기다렸지!"
     assert not pet.bubble._hide.isActive()  # Stays until the pet has said all of it.
     pet.voice.event.emit("finished", None)
-    assert pet.bubble._hide.remainingTime() > 0
+    assert 7000 < pet.bubble._hide.remainingTime() <= 8000  # The pet listens longer than that.
     assert pet.ears.covered
     finish(pet._listen_again)
     assert not pet.ears.covered
@@ -141,6 +141,25 @@ def test_the_name_is_needed_again_later(pet):
     finish(pet._talk_on)
     pet.ears.heard.emit("밥 먹으러 가자", "ko")
     assert len(pet.brain.asked) == 1
+
+
+def test_the_pet_looks_awake_exactly_while_it_needs_no_name(pet):
+    assert pet.window._mood == "dozing"
+    pet.ears.heard.emit("모모야", "ko")
+    assert pet.window._mood == "listening"
+    assert pet._talk_on.remainingTime() > 29_000
+    finish(pet._talk_on)
+    assert pet.window._mood == "dozing"
+
+
+def test_falling_asleep_is_told_to_a_screen_reader(pet, monkeypatch):
+    said = []
+    monkeypatch.setattr(app, "announce", lambda _, text: said.append(text))
+    pet.ears.heard.emit("모모야", "ko")
+    assert said == []
+    finish(pet._talk_on)
+    assert said == [pet_window.MOOD_NAMES["dozing"]]
+    assert pet.state == "idle"  # Otherwise it would answer the screen reader.
 
 
 @pytest.fixture
@@ -203,10 +222,13 @@ def test_a_forgotten_conversation_has_no_old_topic(pet, pause):
 
 def test_noise_after_an_answer_does_not_keep_the_pet_listening(pet):
     test_a_call_is_answered_with_voice_and_bubble(pet)
+    pet._talk_on.start(1000)
     pet.ears.speaking.emit()
-    assert pet._talk_on.remainingTime() > app.TALK_ON_MS
+    assert pet._talk_on.remainingTime() > 19_000  # Time for the longest sentence.
     pet.ears.quiet.emit()
-    assert pet._talk_on.remainingTime() <= app.TALK_ON_MS
+    assert app.TALK_ON_MS - 5000 < pet._talk_on.remainingTime() <= app.TALK_ON_MS
+    pet.ears.speaking.emit()
+    assert pet._talk_on.remainingTime() > app.TALK_ON_MS - 5000  # A sound does not shorten the time either.
     pet._open_until = 0
     pet.ears.speaking.emit()
     pet.ears.quiet.emit()
@@ -234,7 +256,7 @@ def test_without_a_voice_the_bubble_answers(pet):
     pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
     assert pet.bubble.text == "너 기다렸지!"
     assert pet._listen_again.remainingTime() <= app.ECHO_MS
-    assert pet.bubble._hide.remainingTime() > app.TALK_ON_MS + 3000  # Time to read it.
+    assert pet.bubble._hide.remainingTime() > app.ANSWER_SECONDS * 1000 + 3000  # Time to read it.
     finish(pet._listen_again)
     pet.ears.heard.emit("그랬구나", "ko")
     pet.brain.answered.emit("응!")
@@ -254,9 +276,19 @@ def test_a_failed_answer_is_explained_and_can_be_retried(pet):
     pet.ears.heard.emit("모모야 뭐 해?", "ko")
     pet.brain.failed.emit("연결이 끊겼어.")
     assert pet.bubble.text == "연결이 끊겼어."
+    assert pet.voice.said == []  # It can be a technical message in English.
+    finish(pet._listen_again)
     assert not pet.ears.covered
-    pet.ears.heard.emit("모모야 뭐 해?", "ko")
+    pet.ears.heard.emit("뭐 해?", "ko")  # The pet is still awake, so it needs no name.
     assert len(pet.brain.asked) == 2
+
+
+def test_the_pet_rests_when_claude_cannot_be_asked_at_all(pet):
+    pet.ears.heard.emit("모모야 뭐 해?", "ko")
+    pet.brain.locked_out.emit("로그인이 필요해.")
+    assert pet.bubble.text == "로그인이 필요해."
+    assert pet.window._mood == "dozing"
+    assert not pet._listen_again.isActive()
 
 
 def test_turning_listening_off_during_an_answer_ends_the_conversation(pet):
@@ -452,7 +484,7 @@ def test_the_pet_hops_when_it_is_called_but_not_at_every_sentence(pet, monkeypat
 
 
 def test_a_dozing_pet_still_hears_its_name(pet):
-    pet.window.set_mood("dozing")
+    assert pet.window._mood == "dozing"
     assert not pet.ears.covered
     pet.ears.heard.emit("모모야, 뭐 해?", "ko")
     assert pet.brain.asked == ["모모야, 뭐 해?"]
@@ -491,7 +523,7 @@ def test_the_pet_tells_when_it_listens_in_the_new_language(pet):
     assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["sleeping"]
     pet.ears.ready.emit()
     assert "일본어로 들을게" in pet.bubble.text
-    assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["idle"]
+    assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["dozing"]
 
 
 def test_the_new_language_is_told_right_after_the_voice_is_back(pet):
@@ -707,9 +739,10 @@ def test_a_search_that_fails_ends_the_sign(pet):
     pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
     pet.brain.searching.emit("이거")
     pet.brain.failed.emit("대답이 너무 오래 걸려.")
-    assert pet.window.accessibleDescription() == "부르기를 기다리는 중"
+    finish(pet._listen_again)
+    assert pet.window.accessibleDescription() == "듣는 중"
     pet.brain.searching.emit("늦은 검색")
-    assert pet.window.accessibleDescription() == "부르기를 기다리는 중"
+    assert pet.window.accessibleDescription() == "듣는 중"
 
 
 def test_ending_the_view_leaves_the_sign_of_the_search(pet, screen):

@@ -43,7 +43,6 @@ SW_SHOWNOACTIVATE = 4
 
 CALM_MS = 100  # Breathing and blinking only: the pet is on screen all day.
 LIVELY_MS = 33
-DOZE_SECONDS = 3 * 60
 
 
 def announce(widget: QWidget, text: str) -> None:
@@ -112,7 +111,7 @@ class PetWindow(DesktopWindow):
         self._clock.start()
 
     def set_mood(self, mood: str) -> None:
-        """One of MOOD_NAMES but "dozing", which long idleness turns into."""
+        """One of MOOD_NAMES."""
         if mood != self._mood:
             self._mood_began = time.monotonic()
         self._mood = mood
@@ -162,8 +161,6 @@ class PetWindow(DesktopWindow):
         now = time.monotonic()
         if now > self._blink_at + 0.15:
             self._blink_at = now + random.uniform(2.5, 6)
-        if self._mood == "idle" and now - self._mood_began > DOZE_SECONDS:
-            self.set_mood("dozing")
         changing = self._motion.hopping(now) or now - self._mood_began < 1
         lively = changing or self._mood in LIVELY
         self._clock.setInterval(LIVELY_MS if lively and not wants_less_motion() else CALM_MS)
@@ -343,7 +340,6 @@ LIVELY = ("listening", "thinking", "looking", "searching", "talking")
 MOOD_NAMES = {
     "sleeping": "준비 중",
     "resting": "듣지 않는 중",
-    "idle": "부르기를 기다리는 중",
     "dozing": "졸면서 부르기를 기다리는 중",
     "listening": "듣는 중",
     "thinking": "생각하는 중",

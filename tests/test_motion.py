@@ -9,7 +9,7 @@ from PySide6.QtGui import QFont, QGuiApplication, QImage
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import pet_window
-from my_pet_agent.motion import Motion, still
+from my_pet_agent.motion import Motion, goal, still
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow
 
 FRAME = 0.033
@@ -45,9 +45,9 @@ def poses(motion, mood, start, seconds, level=0.0):
 
 def test_a_hop_goes_up_and_comes_down_again():
     motion = Motion()
-    poses(motion, "idle", 0, 1)
+    poses(motion, "resting", 0, 1)
     motion.hop(1)
-    heights = [pose.lift for pose in poses(motion, "idle", 1, 1)]
+    heights = [pose.lift for pose in poses(motion, "resting", 1, 1)]
     assert max(heights) > 12
     assert heights[0] == pytest.approx(0, abs=0.01) and heights[-1] == pytest.approx(0, abs=0.01)
 
@@ -157,7 +157,7 @@ def test_less_motion_keeps_the_body_still(pet, clock, monkeypatch):
     monkeypatch.setattr(pet_window, "wants_less_motion", lambda: True)
     pet.hop()
     seen = []
-    for mood in ("idle", "dozing", "resting", "listening", "thinking", "looking", "searching"):
+    for mood in ("dozing", "resting", "listening", "thinking", "looking", "searching"):
         pet.set_mood(mood)
         first = draw(pet)
         clock[0] += 0.7
@@ -181,21 +181,15 @@ def test_the_pet_stays_inside_its_window(pet, clock):
             assert not any(image.pixelColor(x, y).alpha() for x, y in edge), mood
 
 
-def test_a_long_silence_makes_the_pet_doze(pet, clock):
-    pet.set_mood("idle")
-    clock[0] += pet_window.DOZE_SECONDS - 1
-    pet._tick()
-    pet.set_mood("idle")  # Nothing new, so it does not start over.
-    assert pet.accessibleDescription() == MOOD_NAMES["idle"]
-    clock[0] += 2
-    pet._tick()
-    assert pet.accessibleDescription() == MOOD_NAMES["dozing"]
-    pet.set_mood("listening")
-    assert pet.accessibleDescription() == MOOD_NAMES["listening"]
+def test_the_eyes_are_open_only_while_the_pet_is_awake():
+    asleep = {"sleeping", "resting", "dozing"}
+    for mood in MOOD_NAMES:
+        lids = {goal(mood, tenth / 10, 0.5).lids for tenth in range(400)}
+        assert lids == {1 if mood in asleep else 0}, mood
 
 
 def test_the_pet_is_redrawn_often_only_while_it_moves(pet, clock):
-    pet.set_mood("idle")
+    pet.set_mood("resting")
     pet._tick()
     assert pet._clock.interval() == pet_window.LIVELY_MS
     clock[0] += 1.1

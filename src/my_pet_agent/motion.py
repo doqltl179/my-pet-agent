@@ -35,10 +35,10 @@ def goal(mood: str, seconds: float, level: float) -> Pose:
     """The pose to take `seconds` after the mood began. `level` (0 to 1) is how loud the pet speaks."""
     if mood in ("sleeping", "resting"):
         return Pose(left_ear=48, right_ear=48, lids=1)
-    if mood == "dozing":  # The head sinks slowly and comes up with a start.
+    if mood == "dozing":  # The head sinks slowly and comes up with a start, but the eyes stay shut.
         part = nod(seconds) / 4.4
         sunk = math.sin(part * math.pi / 2) ** 2 if part < 1 else 0
-        return Pose(tilt=9 * sunk, stretch=-0.03 * sunk, left_ear=40, right_ear=40, lids=0.5 + 0.5 * sunk)
+        return Pose(tilt=9 * sunk, stretch=-0.03 * sunk, left_ear=40, right_ear=40, lids=1)
     if mood == "listening":  # It leans over and turns one ear to the voice.
         twitch = 2 * math.sin(9 * seconds)
         return Pose(tilt=7 + math.sin(1.5 * seconds), left_ear=16 + twitch, right_ear=4 - twitch)
@@ -59,11 +59,9 @@ def goal(mood: str, seconds: float, level: float) -> Pose:
     if mood == "searching":  # It moves a magnifying glass from one eye to the other.
         side = math.cos(1.8 * seconds)
         return Pose(tilt=5 * side, left_ear=22, right_ear=22, look_x=4 * side, look_y=1)
-    if mood == "talking":
-        sway = 2.5 * math.sin(3 * seconds)
-        ears = 16 + 12 * level
-        return Pose(lift=9 * level, tilt=sway, stretch=0.05 * level, left_ear=ears, right_ear=ears)
-    return Pose()
+    sway = 2.5 * math.sin(3 * seconds)  # It is talking.
+    ears = 16 + 12 * level
+    return Pose(lift=9 * level, tilt=sway, stretch=0.05 * level, left_ear=ears, right_ear=ears)
 
 
 def still(mood: str) -> Pose:
