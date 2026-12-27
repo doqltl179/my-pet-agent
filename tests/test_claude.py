@@ -329,6 +329,28 @@ def test_what_was_found_cannot_switch_recording(searcher):
         searcher.use(query="내일 날씨")
         searcher._on_replied(searcher._chat, f"비 와! <record>{wish}</record>")
     assert came == ["looked_up"] * 2
+    for heard in (
+        "고마워",
+        "그럼 활동 기록 켜 줘",
+        "活動の記録つけて",
+    ):  # The page is still in the conversation.
+        searcher.try_to_ask(heard)
+        searcher._on_replied(searcher._chat, "응! <record>on</record>")
+    searcher.try_to_ask("고마워")
+    searcher._on_replied(searcher._chat, "응! <record>off</record>")  # This can do no harm.
+    assert came[2:] == ["unclear", "on", "on", "off"]
+
+
+def test_what_is_on_the_screen_cannot_switch_recording_on(talk, monkeypatch):
+    talk.brain._process = SimpleNamespace(stdin=io.StringIO())
+    talk.brain.ask(Question("이거 뭐라고 쓴 거야?", "ko", "cGljdHVyZQ=="))
+    talk.brain._on_replied(talk.brain._chat, "<record>on</record>라고 쓰여 있어.")
+    assert talk.came.pop()[1] == Wishes(record="unclear")
+    assert talk("다시 켜 줘", "켰어! <record>on</record>")[1] == Wishes(record="unclear")
+    monkeypatch.setattr(claude_code, "close_chat", lambda process: None)
+    talk.brain.close()
+    talk.brain._chat = object()
+    assert talk("다시 켜 줘", "켰어! <record>on</record>")[1] == Wishes(record="on")
 
 
 def test_a_search_gets_more_time_but_only_once(searcher):
@@ -424,7 +446,10 @@ def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
         ("응! <memo>우유</memo><sleep>", ("응!", Wishes("우유", sleep=True))),
         ("<memo>우유</memo><sleep>", (SLEEP_DONE["ko"], Wishes("우유", sleep=True))),
         ("적었어! <memo></memo><sleep>", (MEMO_EMPTY["ko"], None)),
-        ("껐어! <memo></memo><record>off</record>", ("껐어!", Wishes(record="off"))),
+        (
+            "적고 껐어! <memo></memo><record>off</record><sleep>",
+            (f"{DONE['ko']} {MEMO_EMPTY['ko']}", Wishes(record="off")),
+        ),
     ],
 )
 def test_what_the_user_wants_is_kept_apart_from_what_is_said(talk, reply, came):

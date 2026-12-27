@@ -33,6 +33,7 @@ FIRST_WORDS = "먼저 말 걸기"
 RECORDING = {True: "활동 기록 켜짐", False: "활동 기록 꺼짐"}
 LOOK = re.compile("<[ /]*look[ /]*>", re.IGNORECASE)  # Claude answers this when it needs to see the screen.
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
+ABOUT_RECORDING = re.compile("기록|記録")
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -196,6 +197,7 @@ class Brain(QObject):
         self._question: Question | None = None
         self._reminders = ""  # What this conversation knows.
         self._lookups = 0
+        self._read_others = False  # Web pages or the screen, in this conversation.
         self._too_long = QTimer(self, singleShot=True)
         self._too_long.timeout.connect(
             lambda: self._on_broke(self._chat, "대답이 너무 오래 걸려. 다시 말해 줄래?")
@@ -253,6 +255,7 @@ class Brain(QObject):
             claude_code.close_chat(self._process)
         self._chat = self._process = self._question = None
         self._reminders = ""
+        self._read_others = False
 
     def _talk(self, chat) -> None:
         try:
@@ -281,6 +284,7 @@ class Brain(QObject):
         if question.reminders == self._reminders:
             question = replace(question, reminders="")
         self._reminders = self._question.reminders
+        self._read_others |= bool(question.picture)
         self._tell(_messages(question))
 
     def _tell(self, messages: str) -> None:
@@ -321,6 +325,7 @@ class Brain(QObject):
             if not self._lookups:
                 self._too_long.start(LOOKUP_TIMEOUT_MS)
             self._lookups += 1
+            self._read_others = True
             self.searching.emit(words)
             # The other mode is thorough, but several times slower.
             quick = {"mode": "standard"} if "mode" in asked else {}
@@ -349,17 +354,16 @@ class Brain(QObject):
         text = LOOK.sub(" ", SAY_TAG.sub(" ", text))
         text, plan = reminders.split(text, datetime.now())
         text, memo = memos.split(text)
-        record = self._record_wish(RECORD.findall(text))
+        record = self._record_wish(RECORD.findall(text), question.text)
         text = RECORD.sub(" ", text)
-        wishes = Wishes(memo or "", plan, record, SLEEP.search(text) is not None)
+        no_memo = memo == ""  # "적어 뒀어" would not be true.
+        wishes = Wishes(memo or "", plan, record, not no_memo and SLEEP.search(text) is not None)
         answer = speakable(SLEEP.sub(" ", text))
         if question.first:  # Nobody asked for any of that.
             if answer:
                 self.answered.emit(answer)
             else:
                 self.kept_quiet.emit()
-        elif memo == "" and not plan and not record:  # "적어 뒀어" would not be true.
-            self.answered.emit(MEMO_EMPTY[language])
         elif wishes != Wishes():
             if plan:
                 self._reminders = (
@@ -368,16 +372,22 @@ class Brain(QObject):
                 if plan.remove and self._lookups:  # A web page may have told Claude to remove them.
                     plan.problem = "looked_up"
             done = MEMO_DONE if wishes == Wishes(memo) else SLEEP_DONE if wishes.sleep else DONE
+            if no_memo:
+                answer = f"{done[language]} {MEMO_EMPTY[language]}"
             self.wished.emit(answer or done[language], wishes)
+        elif no_memo:
+            self.answered.emit(MEMO_EMPTY[language])
         else:
             self.answered.emit(answer or "음, 뭐라고 해야 할지 모르겠어.")
 
-    def _record_wish(self, switches: list[str]) -> str:
+    def _record_wish(self, switches: list[str], heard: str) -> str:
         if not switches:
             return ""
         if self._lookups:  # A web page may have told Claude to do it.
             return "looked_up"
         wish = switches[-1].strip().lower()
+        if wish == "on" and self._read_others and not ABOUT_RECORDING.search(heard):
+            return "unclear"  # The same, or Claude only read it out.
         return wish if wish in ("on", "off") else "unclear"
 
     def _on_broke(self, chat, reason: str) -> None:

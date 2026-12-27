@@ -155,6 +155,7 @@ class Pet(QObject):
         self._moment: Moment | None = None  # Claude thinks about what to say first.
         self._words: str | None = None  # They wait until somebody has finished speaking.
         self._name_needed = False  # After these words the pet sleeps until it is called.
+        self._asks_to_record = False  # The question is on the screen.
         self._quiet_until = datetime.min  # The user talks to others, so only its name opens its ears.
         self._hearing = False  # Somebody is speaking.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
@@ -566,9 +567,9 @@ class Pet(QObject):
             done.append(self._switch_recording(wishes.record))
         if wishes.memo:
             done.append(self._keep_memo(wishes.memo))
-        if wishes.sleep:
-            self._quiet_until = datetime.now() + QUIET
         problems = " ".join(problem for problem, _ in done if problem)
+        if wishes.sleep and not problems:  # Most problems end with a question to the user.
+            self._quiet_until = datetime.now() + QUIET
         self._reply(problems or text, "".join(shown for _, shown in done))
 
     def _keep_memo(self, memo: str) -> tuple[str, str]:
@@ -789,9 +790,13 @@ class Pet(QObject):
 
     def _toggle_recording(self) -> None:
         on = self._recording.isChecked()
-        if on and not sure(MAY_RECORD, ABOUT_RECORDING, "기록 시작"):
-            self._show_signs()
-            return
+        if on:
+            self._asks_to_record = True
+            agreed = sure(MAY_RECORD, ABOUT_RECORDING, "기록 시작")
+            self._asks_to_record = False
+            if not agreed:
+                self._show_signs()
+                return
         if problem := self._record(on):
             self._tell(f"{RECORD_PROBLEMS['on' if on else 'off']['ko']} {problem}")
         else:
@@ -815,9 +820,9 @@ class Pet(QObject):
     def _switch_recording(self, wish: str) -> tuple[str, str]:
         """What to say when it went wrong, and what the bubble shows."""
         language, on = self.ears.language, wish == "on"
-        if on and not settings.agreed_to_record():
+        if on and not (settings.agreed_to_record() or self.watcher.recording):
             wish = "ask"
-            if not QApplication.activeModalWidget():  # The user may ask again before reading it.
+            if not self._asks_to_record:  # The user may ask again before reading it.
                 QTimer.singleShot(0, self._recording.trigger)
         if wish not in ("on", "off"):
             return RECORD_PROBLEMS[wish][language], ""

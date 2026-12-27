@@ -1788,11 +1788,26 @@ def test_the_first_time_recording_needs_more_than_a_word(pet, monkeypatch, agree
 
 def test_the_question_about_recording_opens_only_once(pet, monkeypatch):
     asked = []
-    monkeypatch.setattr(app.QApplication, "activeModalWidget", lambda: pet.bubble)
-    monkeypatch.setattr(app, "sure", lambda *about: asked.append(about))
-    say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on"))
+
+    def sure(*about):
+        asked.append(about)
+        if len(asked) < 3:
+            say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on"))  # Before the user has read it.
+            QApplication.processEvents()
+
+    monkeypatch.setattr(app, "sure", sure)
+    for times in (1, 2):
+        say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on"))
+        QApplication.processEvents()
+        assert len(asked) == times
+
+
+def test_a_wish_to_record_never_ends_recording(pet, monkeypatch):
+    pet._recording.trigger()
+    monkeypatch.setattr(app.settings, "agreed_to_record", lambda: False)  # The settings are lost.
+    assert say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on")) == ("응!", "활동 기록: 켜짐")
     QApplication.processEvents()
-    assert asked == []
+    assert pet.watcher.recording
 
 
 @pytest.mark.parametrize("problem", ["unclear", "looked_up"])
@@ -1831,6 +1846,13 @@ def test_everything_that_was_wished_is_done(pet, tmp_path):
         [f"알림: 약 먹기 — {describe(added)}", "활동 기록: 꺼짐", "메모: 우유"],
     )
     assert pet.state == "idle"
+
+
+def test_the_pet_waits_for_the_answer_to_its_own_question_before_it_sleeps(pet):
+    say(pet, "모모, 다섯 시에 약 알려 주고 이제 자", Wishes(plan=Plan(problem="past"), sleep=True))
+    assert pet.state == "open"
+    pet.ears.heard.emit("내일 다섯 시", "ko")
+    assert pet.brain.asked[-1] == "내일 다섯 시"
 
 
 def test_the_pet_sleeps_at_once_when_the_user_wants_it(pet):
