@@ -40,6 +40,7 @@ class FakeBrain(QObject):
         self.asked = []
         self.languages = []
         self.pictures = []
+        self.new_topics = []
         self.forgotten = 0
 
     def start(self):
@@ -48,10 +49,11 @@ class FakeBrain(QObject):
     def close(self):
         pass
 
-    def ask(self, text, language, picture=None):
+    def ask(self, text, language, picture=None, new_topic=False):
         self.asked.append(text)
         self.languages.append(language)
         self.pictures.append(picture)
+        self.new_topics.append(new_topic)
 
     def forget_picture(self):
         self.forgotten += 1
@@ -138,6 +140,64 @@ def test_the_name_is_needed_again_later(pet):
     finish(pet._talk_on)
     pet.ears.heard.emit("밥 먹으러 가자", "ko")
     assert len(pet.brain.asked) == 1
+
+
+@pytest.fixture
+def pause(pet, monkeypatch):
+    """Say how long ago the pet last waited for more words."""
+
+    def pause(milliseconds):
+        monkeypatch.setattr(pet._forget, "remainingTime", lambda: app.FORGET_MS - milliseconds)
+
+    return pause
+
+
+def answer_and_rest(pet):
+    pet.brain.answered.emit("응!")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    finish(pet._talk_on)
+
+
+def test_a_call_after_a_pause_is_a_new_topic(pet, pause):
+    pet.ears.heard.emit("모모야, 철은 어디에 많아?", "ko")
+    answer_and_rest(pet)
+    pause(app.NEW_TOPIC_MS + 1000)
+    pet.ears.heard.emit("모모야, 배고프다", "ko")
+    answer_and_rest(pet)
+    pause(app.NEW_TOPIC_MS - 1000)
+    pet.ears.heard.emit("모모야, 뭐 먹지?", "ko")
+    assert pet.brain.new_topics == [False, True, False]  # Nothing was said before the first.
+
+
+def test_words_that_follow_an_answer_are_not_a_new_topic(pet, pause):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    pause(app.NEW_TOPIC_MS + 1000)  # A long sentence, still without the name.
+    pet.ears.heard.emit("그럼 철은?", "ko")
+    assert pet.brain.new_topics == [False, False]
+
+
+def test_the_name_alone_does_not_hide_the_pause(pet, pause):
+    pet.ears.heard.emit("모모야, 철은 어디에 많아?", "ko")
+    answer_and_rest(pet)
+    pause(app.NEW_TOPIC_MS + 1000)
+    pet.ears.heard.emit("모모야", "ko")
+    finish(pet._talk_on)
+    pause(app.NEW_TOPIC_MS - 1000)
+    pet.ears.heard.emit("모모야", "ko")
+    pet.ears.heard.emit("배고프다", "ko")
+    assert pet.brain.new_topics == [False, True]
+
+
+def test_a_forgotten_conversation_has_no_old_topic(pet, pause):
+    pet.ears.heard.emit("모모야, 철은 어디에 많아?", "ko")
+    answer_and_rest(pet)
+    pause(app.NEW_TOPIC_MS + 1000)
+    pet.ears.heard.emit("모모야", "ko")
+    finish(pet._talk_on)
+    finish(pet._forget)
+    pet.ears.heard.emit("모모야, 배고프다", "ko")
+    assert pet.brain.new_topics == [False, False]
 
 
 def test_noise_after_an_answer_does_not_keep_the_pet_listening(pet):
