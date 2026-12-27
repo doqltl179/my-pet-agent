@@ -389,3 +389,52 @@ def test_a_dozing_pet_still_hears_its_name(pet):
     pet.ears.heard.emit("모모야, 뭐 해?", "ko")
     assert pet.brain.asked == ["모모야, 뭐 해?"]
     assert pet.window._mood == "thinking"
+
+
+def test_downloading_stays_quiet_after_listening_is_turned_off(new_pet):
+    new_pet.voice.event.emit("loading", (1.0, 4.0))
+    new_pet._listening.trigger()
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (2.0, 4.0))
+    assert not new_pet.bubble.isVisible()
+    new_pet._listening.trigger()
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (3.0, 4.0))
+    assert "75%" in new_pet.bubble.text
+
+
+def test_the_pet_does_not_ask_to_be_called_while_it_is_not_listening(new_pet):
+    new_pet._listening.trigger()
+    new_pet.voice.event.emit("ready", None)
+    assert "준비됐어" not in new_pet.bubble.text
+    new_pet._listening.trigger()
+    new_pet.ears.ready.emit()
+    assert not new_pet.ears.covered
+    new_pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    assert new_pet.brain.asked == ["모모야, 뭐 해?"]
+
+
+def test_the_pet_tells_when_it_listens_in_the_new_language(pet):
+    pet.bubble.hide()
+    settings.choose_language("ja")
+    pet._on_settings_closed()
+    pet._refresh()
+    assert pet.bubble.text == app.GETTING_READY
+    assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["sleeping"]
+    pet.ears.ready.emit()
+    assert "일본어로 들을게" in pet.bubble.text
+    assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["idle"]
+
+
+def test_a_new_language_does_not_hide_an_answer(pet):
+    pet.voice.event.emit("failed", "")
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    pet.brain.answered.emit("그냥 있어.")
+    settings.choose_language("ja")
+    pet._on_settings_closed()
+    pet.ears.ready.emit()
+    assert pet.bubble.text == "그냥 있어."
+
+
+def test_japanese_stays_longer_because_its_letters_take_longer_to_read():
+    assert app.reading_seconds("今日は日曜日だよ") > app.reading_seconds("오늘은일요일이야")

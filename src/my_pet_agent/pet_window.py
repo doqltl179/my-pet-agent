@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
+from my_pet_agent.call import is_japanese
 from my_pet_agent.motion import Motion, Pose, still
 
 ON_TOP = (
@@ -316,7 +317,7 @@ class Bubble(DesktopWindow):
         self._done = None
         self._below = False
         scale = QApplication.font().pointSizeF() / 9  # 9 points is the usual size of Windows text.
-        self._font = QFont("Malgun Gothic")
+        self._font = QFont()
         self._font.setPointSizeF(11 * scale)
         self._room = int(264 * scale)
         self._hide = QTimer(self, singleShot=True)
@@ -335,6 +336,9 @@ class Bubble(DesktopWindow):
         `aloud` means a screen reader need not say it, for example because the pet does.
         """
         self._text = text
+        # Each of these fonts lacks letters of the other language.
+        fonts = ["Malgun Gothic", "Yu Gothic UI"]
+        self._font.setFamilies(fonts[::-1] if is_japanese(text) else fonts)
         self._done = done
         self.setAccessibleName(text)
         self._hide.stop()

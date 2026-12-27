@@ -31,3 +31,53 @@ def test_a_microphone_lost_after_turning_listening_off_is_not(listening):
     listening.ready.connect(while_waiting.start)
     listening._run(listening._stopped, "auto")
     assert problems == []
+
+
+def test_ears_turned_off_during_a_download_stay_silent(listening, monkeypatch):
+    told = []
+    listening.loading.connect(lambda *amounts: told.append(amounts))
+    listening.ready.connect(lambda: told.append("ready"))
+
+    def download(name, language, progress):
+        progress(1.0, 4.0)
+        listening.stop()
+        progress(2.0, 4.0)
+
+    monkeypatch.setattr(ears, "Listener", download)
+    listening._run(listening._stopped, "auto")
+    assert told == [(1.0, 4.0)]
+
+
+class Recognizer:
+    """Hears the same sentence in every sound."""
+
+    def __init__(self, text, lang=""):
+        self.text, self.lang = text, lang
+
+
+@pytest.fixture
+def listener(monkeypatch):
+    monkeypatch.setattr(ears, "_recognize", lambda recognizer, sound: recognizer)
+    listener = ears.Listener.__new__(ears.Listener)
+    listener._korean = Recognizer("모모야 뭐 해")
+    return listener
+
+
+@pytest.mark.parametrize(
+    ("japanese", "so_far", "heard"),
+    [
+        (Recognizer("ももちゃん、何 してる？", "<|ja|>"), "ko", ("ももちゃん、何してる？", "ja")),
+        (Recognizer("모모야모해", "<|ko|>"), "ja", ("모모야 뭐 해", "ko")),
+        (Recognizer("もも。", "<|ja|>"), "ko", ("もも。", "ko")),
+        (Recognizer("嗯。", "<|zh|>"), "ja", ("うん。", "ja")),
+        (Recognizer(".", "<|en|>"), "ja", ("", "ja")),
+    ],
+)
+def test_each_sentence_is_written_down_in_its_language(listener, japanese, so_far, heard):
+    listener._japanese = japanese
+    assert listener.read(None, so_far) == heard
+
+
+def test_a_cough_is_not_a_japanese_sentence(listener):
+    listener._korean, listener._japanese = None, Recognizer(" .", "<|en|>")
+    assert listener.read(None, "ja") == ("", "ja")

@@ -44,3 +44,21 @@ def test_the_chosen_language_is_kept(window):
     again.show()
     assert again._language.currentData() == "ja"
     again.close()
+
+
+def test_the_window_fits_on_the_screen_with_large_text(window):
+    usual = QApplication.font()
+    large = QApplication.font()
+    large.setPointSizeF(3 * usual.pointSizeF())
+    QApplication.setFont(large)
+    try:
+        window = SettingsWindow()
+        window.show()
+        QApplication.processEvents()
+        assert window.height() < window.screen().availableGeometry().height()
+        assert window._scroll.verticalScrollBar().maximum() > 0
+        assert window._scroll.horizontalScrollBar().maximum() == 0
+        window._tell("다 만들었습니다.")
+        assert not window._status.visibleRegion().isEmpty()
+    finally:
+        QApplication.setFont(usual)

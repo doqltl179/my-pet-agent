@@ -62,6 +62,8 @@ class Listener:
             result = _recognize(self._japanese, sound)
             # Its spaces fall in the middle of words, and it writes a short "うん" in Chinese.
             text = re.sub(r"\s+", "", result.text).replace("嗯", "うん")
+            if not re.search(r"\w", text):  # It writes "." for a cough.
+                text = ""
             if not self._korean:
                 return text, "ja"
             language = spoken_language(result.lang.strip("<|>"), text, so_far)
@@ -155,7 +157,11 @@ class Ears(QObject):
         blocks: queue.Queue = queue.Queue()
         problem = "음성 인식 모델을 준비하지 못했습니다."
         try:
-            listener = Listener(self._name, language, self.loading.emit)
+            listener = Listener(
+                self._name, language, lambda *amounts: stopped.is_set() or self.loading.emit(*amounts)
+            )
+            if stopped.is_set():  # Turned off during the download.
+                return
             problem = "마이크로 들을 수 없습니다."
             with sounddevice.InputStream(
                 samplerate=RATE,

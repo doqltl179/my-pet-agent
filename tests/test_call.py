@@ -17,6 +17,7 @@ from my_pet_agent.call import is_call, is_japanese, is_only_name, spoken_languag
         "ねえ、もも今ちょっと暇なんだ。",
         "桃も今日は何曜日。",
         "おやすみ、モモちゃん。",
+        "あの、モモちゃん、今日は何曜日？",
     ],
 )
 def test_calls(text):
@@ -32,6 +33,14 @@ def test_calls(text):
         "",
         "桃が食べたい。",
         "昨日買った桃どこ？",
+        "でももう遅いよ。",
+        "私ももう寝るね。",
+        "これももらっていい？",
+        "今日ももう終わりだね。",
+        "それももっと早く言ってよ。",
+        "でももし雨だったらどうする？",
+        "犬ももふもふだね。",
+        "桃太郎の話知ってる？",
     ],
 )
 def test_not_calls(text):
