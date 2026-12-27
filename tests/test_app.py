@@ -407,6 +407,39 @@ def test_the_pet_tells_when_it_listens_in_the_new_language(pet):
     assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["idle"]
 
 
+def test_the_new_language_is_told_right_after_the_voice_is_back(pet):
+    pet.bubble.hide()
+    settings.choose_language("ja")
+    pet._on_settings_closed()
+    pet.voice.event.emit("ready", None)
+    assert pet.bubble.text == app.VOICE_IS_BACK
+    pet.ears.ready.emit()
+    assert "일본어로 들을게" in pet.bubble.text
+
+
+def test_the_new_language_is_told_after_the_settings_are_closed_again(pet, monkeypatch):
+    pet.bubble.hide()
+    settings.choose_language("ja")
+    pet._on_settings_closed()
+    monkeypatch.setattr(pet.settings, "isVisible", lambda: True)
+    pet.ears.ready.emit()
+    assert pet.bubble.text == app.GETTING_READY
+    monkeypatch.setattr(pet.settings, "isVisible", lambda: False)
+    pet._on_settings_gone()
+    assert "일본어로 들을게" in pet.bubble.text
+    pet.bubble.hide()
+    pet._on_settings_gone()  # It is news only once.
+    assert not pet.bubble.isVisible()
+
+
+def test_the_pet_does_not_ask_to_be_called_while_claude_is_signed_out(pet):
+    pet.brain.failed.emit("Claude에 로그인해 줘.")
+    pet._listening.trigger()
+    pet._listening.trigger()
+    pet.ears.ready.emit()
+    assert pet.bubble.text == "Claude에 로그인해 줘."
+
+
 def test_a_new_language_does_not_hide_an_answer(pet):
     pet.voice.event.emit("failed", "")
     pet.ears.heard.emit("모모야, 뭐 해?", "ko")

@@ -46,6 +46,7 @@ class Pet(QObject):
         self.voice = Worker()
         self.settings = SettingsWindow()
         self._ears_ready = self._voice_ready = self._greeted = False
+        self._ears_news_waits = False
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
         self._progress = GETTING_READY
@@ -126,10 +127,11 @@ class Pet(QObject):
 
     def _bubble_is_free(self) -> bool:
         """Answers and problems must stay readable, so news only follows other news or an empty bubble."""
-        return not self.bubble.isVisible() or self.bubble.text in (GETTING_READY, self._progress)
+        news = (GETTING_READY, VOICE_IS_BACK, self._progress)
+        return not self.bubble.isVisible() or self.bubble.text in news
 
     def _start_ears(self) -> None:
-        self._ears_ready = False
+        self._ears_ready = self._ears_news_waits = False
         self._loading.pop("ears", None)
         self._language = settings.language()
         self.ears.start(self._language)
@@ -138,11 +140,21 @@ class Pet(QObject):
         self._ears_ready = True
         if self._greeted:
             self._refresh()
-            if self._may_listen() and self._bubble_is_free():
-                how_to_call = HOW_TO_CALL[self.ears.language]
-                news = f"이제 {LISTENING[self._language]} 들을게. '{how_to_call}' 하고 불러 줘."
-                self.bubble.say(news, reading_seconds(news))
+            self._ears_news_waits = True
+            self._tell_it_listens()
         self._say_hello()
+
+    def _tell_it_listens(self) -> None:
+        if not self._ears_news_waits or self.settings.isVisible():  # It is told when the window closes.
+            return
+        self._ears_news_waits = False
+        if not self._listening.isChecked() or not self._bubble_is_free():
+            return
+        how_to_call = HOW_TO_CALL[self.ears.language]
+        news = (
+            self._brain_problem or f"이제 {LISTENING[self._language]} 들을게. '{how_to_call}' 하고 불러 줘."
+        )
+        self.bubble.say(news, reading_seconds(news))
 
     def _on_ears_failed(self, reason: str) -> None:
         self._listening.setChecked(False)
@@ -315,7 +327,7 @@ class Pet(QObject):
         self.settings.activateWindow()
 
     def _on_settings_closed(self) -> None:
-        QTimer.singleShot(ECHO_MS, self._refresh)
+        QTimer.singleShot(ECHO_MS, self._on_settings_gone)
         if not self.voice.running or settings.chosen_voice() != self._clip:
             self._start_voice()
         if self._listening.isChecked() and settings.language() != self._language:
@@ -323,6 +335,10 @@ class Pet(QObject):
             self._start_ears()
             if self._bubble_is_free():
                 self.bubble.say(GETTING_READY, LOADING_PAUSE_SECONDS)
+
+    def _on_settings_gone(self) -> None:
+        self._refresh()
+        self._tell_it_listens()
 
     def _toggle_listening(self) -> None:
         if self._listening.isChecked():
