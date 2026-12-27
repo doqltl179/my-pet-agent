@@ -1,5 +1,7 @@
 """The conversation flow, with the microphone, Claude and the voice replaced by stand-ins."""
 
+import io
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -175,11 +177,50 @@ def test_the_pet_looks_awake_exactly_while_it_needs_no_name(pet):
 
 def test_the_pet_soon_sleeps_beside_a_screen_reader(pet, monkeypatch):
     monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    for _ in range(app.READER_CHECKS):
+        pet._check_reader.timeout.emit()
     pet.ears.heard.emit("모모야", "ko")
     assert pet._talk_on.remainingTime() <= 8000  # Whatever it reads aloud would go to Claude.
     pet.ears.speaking.emit()
     pet.ears.quiet.emit()
     assert pet._talk_on.remainingTime() <= 8000
+
+
+def test_a_short_screen_reader_signal_does_not_send_the_pet_to_sleep(pet, monkeypatch):
+    for on in [True] * (app.READER_CHECKS - 1) + [False, True]:
+        monkeypatch.setattr(app, "screen_reader_running", lambda on=on: on)
+        pet._check_reader.timeout.emit()
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    assert pet._talk_on.remainingTime() > 29_000
+
+
+def test_the_terminal_tells_why_the_pet_fell_asleep_but_not_what_was_said(pet, capsys):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    finish(pet._talk_on)
+    assert capsys.readouterr().out[8:] == " 잠듦: 말이 없었음\n"
+    pet.brain.locked_out.emit("로그인이 필요해.")  # It sleeps already.
+    assert capsys.readouterr().out == ""
+
+
+def test_the_terminal_tells_that_a_screen_reader_or_the_microphone_was_the_reason(pet, monkeypatch, capsys):
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    for _ in range(app.READER_CHECKS):
+        pet._check_reader.timeout.emit()
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    monkeypatch.setattr(app, "screen_reader_running", lambda: False)
+    pet._check_reader.timeout.emit()  # It was closed, but the time was already short.
+    finish(pet._talk_on)
+    assert capsys.readouterr().out[8:] == " 잠듦: 말이 없었음, 화면 낭독기 때문에 8초만 기다림\n"
+    pet.ears.heard.emit("모모야", "ko")
+    pet.ears.failed.emit("마이크를 찾지 못했어.")
+    assert capsys.readouterr().out[8:] == " 잠듦: 마이크나 음성 인식에 문제가 생김\n"
+
+
+def test_the_pet_sleeps_even_when_the_terminal_cannot_show_korean(pet, monkeypatch):
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    pet._fall_asleep()
+    assert pet.state == "idle"
 
 
 def test_falling_asleep_is_told_to_a_screen_reader(pet, monkeypatch):
@@ -969,7 +1010,7 @@ def test_the_menu_ends_looking_without_a_word(pet, screen, monkeypatch):
     assert not watching_sign(pet)
     assert not pet._stop_looking.isEnabled()
     assert pet.state == "idle"  # Otherwise it would answer the screen reader.
-    pet._rest()
+    pet._rest("시험")
     assert len(said) == 1
 
 
