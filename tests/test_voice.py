@@ -105,6 +105,11 @@ def test_a_loud_word_after_quiet_ones_is_turned_down_without_a_click(quiet_start
         assert np.abs(np.diff(gains)).max() < 0.02
 
 
+def test_a_silent_piece_stays_silent():
+    evened = [after for after, _ in voice._even(iter([(np.zeros(PIECE, np.float32), RATE)] * 2))]
+    assert not np.any(evened)
+
+
 @pytest.mark.parametrize("samples", [0, 1, 1199, 1201])
 def test_a_tiny_last_piece_is_fine(samples):
     last = np.full(samples, 0.1, np.float32)
