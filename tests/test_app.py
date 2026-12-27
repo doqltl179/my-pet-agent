@@ -448,6 +448,46 @@ def test_the_bubble_shows_how_much_is_downloaded(new_pet):
     assert new_pet.bubble._done is None
 
 
+def test_the_bubble_shows_that_models_are_loading_until_the_pet_is_ready(new_pet):
+    assert new_pet.bubble.text == app.GETTING_READY
+    assert new_pet.bubble._busy
+    new_pet.ears.ready.emit()
+    assert new_pet.bubble._busy
+    new_pet.voice.event.emit("ready", None)
+    assert "준비됐어" in new_pet.bubble.text
+    assert not new_pet.bubble._busy
+
+
+def test_the_bar_goes_away_when_the_pet_was_called_before_it_was_ready(new_pet):
+    new_pet.ears.ready.emit()
+    new_pet.ears.heard.emit("모모야", "ko")
+    new_pet.ears.speaking.emit()  # Only a noise, but the pet waits for the rest of the sentence.
+    new_pet.ears.quiet.emit()
+    assert new_pet.bubble._busy
+    new_pet.voice.event.emit("ready", None)
+    assert not new_pet.bubble.isVisible()
+
+
+def test_the_bar_stays_as_long_as_the_first_start_takes(new_pet, monkeypatch):
+    monkeypatch.setattr(new_pet, "_clip", None)
+    new_pet._on_settings_closed({})
+    assert new_pet.bubble._busy
+    assert not new_pet.bubble._hide.isActive()
+
+
+def test_another_voice_shows_that_it_is_loading(pet, monkeypatch):
+    pet.bubble.hide()
+    pet._on_settings_closed({})
+    assert not pet.bubble.isVisible()  # Nothing has changed.
+    other = settings.chosen_voice()
+    monkeypatch.setattr(pet, "_clip", None)
+    monkeypatch.setattr(settings, "chosen_voice", lambda: other)
+    pet._on_settings_closed({})
+    assert pet.bubble._busy
+    pet.voice.event.emit("ready", None)
+    assert pet.bubble.text == app.VOICE_IS_BACK
+
+
 def test_downloading_does_not_hide_a_microphone_problem(new_pet):
     new_pet.ears.failed.emit("마이크로 들을 수 없습니다.")
     new_pet.voice.event.emit("loading", (1e9, 2e9))
@@ -597,14 +637,29 @@ def test_the_pet_tells_when_it_listens_in_the_new_language(pet):
     assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["dozing"]
 
 
-def test_the_new_language_is_told_right_after_the_voice_is_back(pet):
+@pytest.mark.parametrize("first", ["ears", "voice"])
+def test_the_bar_stays_until_both_the_new_language_and_the_new_voice_are_loaded(pet, first, monkeypatch):
     pet.bubble.hide()
     settings.choose_language("ja")
+    monkeypatch.setattr(pet, "_clip", None)
     pet._on_settings_closed({})
-    pet.voice.event.emit("ready", None)
-    assert pet.bubble.text == app.VOICE_IS_BACK
-    pet.ears.ready.emit()
+    done = [pet.ears.ready.emit, lambda: pet.voice.event.emit("ready", None)]
+    for load in done if first == "ears" else done[::-1]:
+        assert pet.bubble._busy
+        load()
     assert "일본어로 들을게" in pet.bubble.text
+
+
+def test_the_new_language_is_not_told_over_a_voice_problem(pet, monkeypatch):
+    settings.choose_language("ja")
+    monkeypatch.setattr(pet, "_clip", None)
+    pet._on_settings_closed({})
+    pet.ears.ready.emit()
+    pet.voice.event.emit("failed", "메모리가 모자랍니다.")
+    assert "메모리가 모자랍니다." in pet.bubble.text
+    pet.bubble.hide()
+    pet._on_settings_gone()  # Old news by now.
+    assert not pet.bubble.isVisible()
 
 
 def test_the_new_language_is_told_after_the_settings_are_closed_again(pet, monkeypatch):
