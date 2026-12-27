@@ -23,6 +23,7 @@ def hub(monkeypatch):
             network.update(90)  # Compressed, so it never reaches the size of the file.
             disk.update(100)
             files.update(1)
+        network.update(40)  # Late news about something already reported.
         return "folder"
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
@@ -33,8 +34,7 @@ def test_a_download_reports_its_progress(hub):
     folder = models.fetch(("someone/model", "abc"), None, lambda *report: reports.append(report))
     assert folder.name == "folder"
     assert {total for _, total in reports} == {400}
-    assert sorted({done for done, _ in reports}) == [90, 100, 180, 200, 270, 300, 360, 400]
-    assert reports[-1] == (400, 400)
+    assert [done for done, _ in reports] == [90, 100, 180, 200, 270, 300, 360, 400]
 
 
 def test_a_model_on_this_pc_is_not_downloaded_again(monkeypatch):

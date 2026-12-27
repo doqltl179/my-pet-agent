@@ -61,7 +61,10 @@ def _reporting(progress: Progress, total: int) -> type:
                 return
             with lock:  # The files are downloaded at the same time.
                 self._bytes += n or 0
-                most = min(total, max(most, self._bytes))  # One bar counts the network, one the disk.
+                done = min(total, max(most, self._bytes))  # One bar counts the network, one the disk.
+                if done == most:
+                    return
+                most = done
                 now = time.monotonic()
                 if most < total and now - reported < REPORT_SECONDS:
                     return

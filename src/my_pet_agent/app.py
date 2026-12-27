@@ -24,6 +24,7 @@ GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of t
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
 TALK_ON_MS = 8_000  # No name is needed when the next sentence starts this soon after an answer.
 SENTENCE_MS = 20_000  # The longest sentence to wait for.
+TELL_PROGRESS_SECONDS = 15
 LOADING_PAUSE_SECONDS = 20  # Later downloads leave the bubble when nothing arrives for this long.
 FORGET_MS = 10 * 60_000  # A later call starts a new conversation.
 
@@ -45,7 +46,9 @@ class Pet(QObject):
         self._ears_ready = self._voice_ready = self._greeted = False
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
+        self._progress = GETTING_READY
         self._told_tenth = -1
+        self._told_at = 0.0
         self._answer = ""
         self._open_until = 0.0
 
@@ -102,19 +105,21 @@ class Pet(QObject):
 
     def _on_loading(self, who: str, done: float, total: float) -> None:
         self._loading[who] = done, total
-        # A conversation, or the message that the microphone does not work, must stay readable.
-        if self.state != "idle" or not self._listening.isChecked():
+        # Answers and problems must stay readable, so this only follows its own words or an empty bubble.
+        if self.bubble.isVisible() and self.bubble.text not in (GETTING_READY, self._progress):
             return
         done, total = (sum(amounts) for amounts in zip(*self._loading.values(), strict=True))
         seconds = LOADING_PAUSE_SECONDS if self._greeted else None
         if done >= total:
             self.bubble.say(GETTING_READY, seconds)
             return
-        tenth = int(10 * done / total)
-        text = f"모델을 내려받는 중이야. {100 * done / total:.0f}%\n{models.amount(done, total)}"
-        # A screen reader hears every tenth, not every change.
-        self.bubble.say(text, seconds, aloud=tenth == self._told_tenth, done=done / total)
-        self._told_tenth = tenth
+        self._progress = f"모델을 내려받는 중이야. {100 * done / total:.0f}%\n{models.amount(done, total)}"
+        # A screen reader reads every announcement to the end, so it gets far fewer than there are changes.
+        tenth, now = int(10 * done / total), time.monotonic()
+        tell = tenth != self._told_tenth and now - self._told_at > TELL_PROGRESS_SECONDS
+        if tell:
+            self._told_tenth, self._told_at = tenth, now
+        self.bubble.say(self._progress, seconds, aloud=not tell, done=done / total)
 
     def _on_ears_ready(self) -> None:
         self._ears_ready = True
@@ -224,6 +229,8 @@ class Pet(QObject):
     def _on_voice(self, name: str, value: object) -> None:
         if name == "ready":
             self._voice_ready = True
+            if self._greeted and self.bubble.text == GETTING_READY:  # It was downloaded again.
+                self.bubble.say("이제 목소리로 말할 수 있어.", 3)
             self._say_hello()
         elif name == "started" and self.state == "talking":
             self.bubble.say(self._answer, aloud=True)
@@ -238,6 +245,7 @@ class Pet(QObject):
         elif name == "failed":
             self._voice_ready = False
             self._voice_problem = str(value)
+            self._loading.pop("voice", None)
             if self.state == "talking":
                 self._show_only()
             elif self._greeted:

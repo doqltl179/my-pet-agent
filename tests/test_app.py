@@ -284,9 +284,41 @@ def test_downloading_does_not_interrupt_a_conversation(pet):
     assert pet.bubble.text == "…"
 
 
-def test_a_screen_reader_hears_every_tenth_of_a_download(new_pet, monkeypatch):
+def test_downloading_does_not_cut_an_answer_short(new_pet):
+    new_pet.ears.ready.emit()
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    new_pet.ears.heard.emit("모모야, 뭐 해?")
+    new_pet.brain.answered.emit("목소리가 아직 없어서 글로 답해.")
+    finish(new_pet._listen_again)
+    finish(new_pet._talk_on)
+    assert new_pet.state == "idle"
+    new_pet.voice.event.emit("loading", (1.1e9, 2e9))
+    assert new_pet.bubble.text == "목소리가 아직 없어서 글로 답해."
+
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (1.2e9, 2e9))
+    assert "60%" in new_pet.bubble.text
+
+
+def test_downloading_does_not_hide_a_sign_in_problem(new_pet):
+    new_pet.brain.failed.emit("로그인이 필요해.")
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    assert new_pet.bubble.text == "로그인이 필요해."
+
+
+def test_a_screen_reader_does_not_hear_every_change_of_a_download(new_pet, monkeypatch):
     said = []
     monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text.split("\n")[0][-3:]))
-    for percent in range(5, 35, 5):
+    now = 1000.0
+    monkeypatch.setattr(app.time, "monotonic", lambda: now)
+    for percent in range(5, 65, 5):
         new_pet.voice.event.emit("loading", (percent * 1e7, 1e9))
-    assert said == [" 5%", "10%", "20%", "30%"]
+        now += 6
+    assert said == [" 5%", "20%", "35%", "50%"]
+
+
+def test_a_voice_that_is_downloaded_later_is_announced(pet):
+    pet.bubble.hide()
+    pet.voice.event.emit("loading", (2e9, 2e9))
+    pet.voice.event.emit("ready", None)
+    assert pet.bubble.text == "이제 목소리로 말할 수 있어."

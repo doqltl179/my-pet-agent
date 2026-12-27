@@ -81,7 +81,8 @@ class DesktopWindow(QWidget):
 
     def _come_back(self) -> None:
         # Unlike showNormal(), this never asks for the focus of the program in use.
-        ctypes.windll.user32.ShowWindow(wintypes.HWND(int(self.winId())), SW_SHOWNOACTIVATE)
+        if self.isVisible():  # A bubble may have been hidden in the meantime.
+            ctypes.windll.user32.ShowWindow(wintypes.HWND(int(self.winId())), SW_SHOWNOACTIVATE)
 
 
 class PetWindow(DesktopWindow):
