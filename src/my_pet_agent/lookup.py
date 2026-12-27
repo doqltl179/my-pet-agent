@@ -40,9 +40,11 @@ def offered(answer: str) -> bool:
 
 
 def agrees(text: str) -> bool:
-    if text.rstrip().endswith(("?", "？")):  # "네?" means "what did you say?".
+    letters = plain_letters(text)
+    # "네?" means "what did you say?", but the recognizer may write "해 줘" as "해줘?".
+    if text.rstrip().endswith(("?", "？")) and not re.search("해줘|부탁|お願い|おねがい|して|頼む", letters):
         return False
-    return YES.fullmatch(plain_letters(text)) is not None
+    return YES.fullmatch(letters) is not None
 
 
 def _sentences(text: str) -> list[str]:

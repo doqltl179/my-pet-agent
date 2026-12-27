@@ -141,6 +141,8 @@ def test_other_answers_offer_nothing(answer):
         "네 부탁드려요",
         "네, 해 주세요",
         "응 좀 해줘",
+        "해줘?",
+        "お願い？",
         "그래요",
         "오케이",
         "당연하지",
