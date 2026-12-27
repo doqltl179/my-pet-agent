@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -365,6 +366,7 @@ def first_words(monkeypatch, reply):
     brain.ask(Question("사용자가 방금 돌아옴", "ko", may_look=False, first=True))
     asked = json.loads(brain._process.stdin.getvalue().splitlines()[-1])["message"]["content"][0]["text"]
     assert FIRST_WORDS in asked and asked.endswith(HOW_TO_SAY)
+    assert not re.search(r"\d", asked)  # What the user did when is nobody's business.
     brain._on_replied(brain._chat, reply)
     return came
 

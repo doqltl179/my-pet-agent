@@ -292,6 +292,8 @@ def _messages(question: Question) -> str:
     now, picture = datetime.now(), question.picture
     days, day = ("月火水木金土日", "曜日") if question.language == "ja" else ("월화수목금토일", "요일")
     about = [f"{now:%Y-%m-%d} {days[now.weekday()]}{day} {now:%H:%M}", ANSWER_IN[question.language]]
+    if question.first:  # When the user did what is nobody's business.
+        del about[0]
     if not picture and not question.may_look:
         about.append(NO_PICTURE)
     if question.new_topic:
