@@ -9,6 +9,9 @@ import queue
 import threading
 import traceback
 
+STEPS_AT_ONCE = 4  # About a third of a second of speech; the first piece decides how fast an answer starts.
+# The sound decoder looks back 72 steps. With fewer, the pieces do not fit together and crackle at the joins.
+EARLIER_STEPS = 100
 STEPS_PER_LETTER = 6  # Korean needs about 2.5 model steps per syllable; more than this is a runaway clip.
 
 # The voice designer follows English descriptions far better than Korean ones.
@@ -22,23 +25,13 @@ def speak(commands, events, wav: str, wav_text: str) -> None:
     try:
         model = _load("TALK")
 
-        def chunks(text: str):
-            limit = 40 + STEPS_PER_LETTER * len(text)
-            for chunk, rate, _ in model.generate_voice_clone_streaming(
-                text=text,
-                language="Korean",
-                ref_audio=wav,
-                ref_text=wav_text,
-                chunk_size=4,
-                max_new_tokens=limit,
-            ):
-                yield chunk, rate
-
-        for _ in chunks("준비됐어."):  # The first run prepares the model and is slow, so nobody hears it.
+        for _ in _say(
+            model, "준비됐어.", wav, wav_text
+        ):  # The first run prepares the model and is slow, so nobody hears it.
             pass
         events.put(("ready", None))
         while (text := commands.get()) is not None:
-            _play(chunks(text), events)
+            _play(_say(model, text, wav, wav_text), events)
             events.put(("finished", None))
     except Exception as error:
         traceback.print_exc()
@@ -94,6 +87,47 @@ def _explain(error: Exception) -> str:
     return str(error).splitlines()[0][:200] if str(error) else type(error).__name__
 
 
+def _say(model, text: str, wav: str, wav_text: str):
+    """Yield the sound of `text` while it is being made.
+
+    The library can do this too, but its decoder gets only 25 earlier steps after the first two seconds.
+    """
+    import torch
+    from faster_qwen3_tts.streaming import fast_generate_streaming
+
+    with torch.inference_mode():
+        parts, talker, config, embeds, mask, trailing, padding, clip = model._prepare_generation(
+            text=text, language="Korean", ref_audio=wav, ref_text=wav_text
+        )
+    steps = fast_generate_streaming(
+        talker,
+        embeds,
+        mask,
+        trailing,
+        padding,
+        config,
+        model.predictor_graph,
+        model.talker_graph,
+        max_new_tokens=40 + STEPS_PER_LETTER * len(text),
+        chunk_size=STEPS_AT_ONCE,
+    )
+    yield from _sound(parts.speech_tokenizer.decode, clip, (codes for codes, _ in steps))
+
+
+def _sound(decode, clip, pieces):
+    """Turn each piece of codes into the sound that follows the pieces before it, starting after `clip`."""
+    import numpy as np
+    import torch
+
+    codes = clip
+    for piece in pieces:
+        codes = torch.cat([codes.to(piece.device), piece])[-(EARLIER_STEPS + len(piece)) :]
+        with torch.inference_mode():
+            sounds, rate = decode({"audio_codes": codes.unsqueeze(0)})
+        sound = np.asarray(sounds[0], dtype=np.float32).reshape(-1)
+        yield sound[-(len(sound) // len(codes) * len(piece)) :], rate
+
+
 def _play(chunks, events) -> None:
     """Play chunks while later ones are still being made."""
     import numpy as np
@@ -126,7 +160,7 @@ def _play(chunks, events) -> None:
     player.start()
     try:
         for chunk, rate in chunks:
-            waiting.put((np.asarray(chunk, dtype=np.float32).reshape(-1), rate))
+            waiting.put((chunk, rate))
     finally:
         waiting.put((None, 0))
         player.join()
