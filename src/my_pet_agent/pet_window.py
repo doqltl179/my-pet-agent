@@ -1,0 +1,341 @@
+"""The pet on the desktop and its speech bubble."""
+
+import ctypes
+import math
+import random
+import time
+import winreg
+from ctypes import wintypes
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleAnnouncementEvent,
+    QColor,
+    QFont,
+    QGuiApplication,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import QApplication, QWidget
+
+ON_TOP = (
+    Qt.WindowType.FramelessWindowHint
+    | Qt.WindowType.WindowStaysOnTopHint
+    | Qt.WindowType.Tool
+    | Qt.WindowType.WindowDoesNotAcceptFocus
+)
+INK = QColor("#4a3b47")
+FUR = QColor("#fff6ea")
+FUR_SHADE = QColor("#f2d9c9")
+BLUSH = QColor(255, 150, 150, 120)
+EAR = QColor("#ffc9c2")
+
+SPI_GETSCREENREADER = 0x0046
+SW_SHOWNOACTIVATE = 4
+
+CALM_MS = 100  # Breathing and blinking only: the pet is on screen all day.
+LIVELY_MS = 33
+
+
+def announce(widget: QWidget, text: str) -> None:
+    """Have a screen reader say text that appears without getting the focus."""
+    QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
+
+
+def screen_reader_running() -> bool:
+    """Ask Windows, because Qt's own flag also turns on for programs that are not screen readers."""
+    flag = ctypes.c_int(0)
+    ctypes.windll.user32.SystemParametersInfoW(SPI_GETSCREENREADER, 0, ctypes.byref(flag), 0)
+    if flag.value:
+        return True
+    try:  # Narrator does not set the flag above.
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Narrator\NoRoam") as narrator:
+            return winreg.QueryValueEx(narrator, "RunningState")[0] == 1
+    except OSError:
+        return False
+
+
+def wants_less_motion() -> bool:
+    hints = QGuiApplication.styleHints()
+    accessibility = hints.accessibility()  # Deleted together with `hints`, so both need a name.
+    return accessibility.motionPreference() == Qt.MotionPreference.ReducedMotion
+
+
+class DesktopWindow(QWidget):
+    """A see-through window that stays on the desktop.
+
+    "Show desktop" (Win+D) minimizes it too, and without a taskbar button nobody could bring it back.
+    """
+
+    def __init__(self, flags: Qt.WindowType) -> None:
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            QTimer.singleShot(0, self._come_back)
+
+    def _come_back(self) -> None:
+        # Unlike showNormal(), this never asks for the focus of the program in use.
+        if self.isVisible():  # A bubble may have been hidden in the meantime.
+            ctypes.windll.user32.ShowWindow(wintypes.HWND(int(self.winId())), SW_SHOWNOACTIVATE)
+
+
+class PetWindow(DesktopWindow):
+    moved = Signal()
+    menu_wanted = Signal(QPoint)
+
+    def __init__(self, name: str) -> None:
+        super().__init__(ON_TOP)
+        self.setWindowTitle(name)
+        self.setAccessibleName(name)
+        self.setFixedSize(190, 180)
+        self._mood = "sleeping"
+        self._mouth = 0.0
+        self._grabbed_at = None
+        self._blink_at = time.monotonic() + 3
+        self._clock = QTimer(self, interval=CALM_MS)
+        self._clock.timeout.connect(self._tick)
+        self._clock.start()
+
+    def set_mood(self, mood: str) -> None:
+        """One of sleeping, resting, idle, listening, thinking, talking."""
+        self._mood = mood
+        self._mouth = 0.0
+        self._clock.setInterval(LIVELY_MS if mood in LIVELY else CALM_MS)
+        self.setAccessibleDescription(MOOD_NAMES[mood])
+        self.update()
+
+    def set_mouth(self, level: float) -> None:
+        self._mouth = level
+
+    def move_to_corner(self) -> None:
+        area = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(area.right() - self.width() - 40, area.bottom() - self.height() + 6)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._grabbed_at = event.globalPosition().toPoint() - self.pos()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._grabbed_at is not None:
+            self.move(event.globalPosition().toPoint() - self._grabbed_at)
+            self.moved.emit()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._grabbed_at = None
+
+    def contextMenuEvent(self, event) -> None:
+        self.menu_wanted.emit(event.globalPos())
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        if now > self._blink_at + 0.15:
+            self._blink_at = now + random.uniform(2.5, 6)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        now = time.monotonic()
+        still = wants_less_motion()
+        breath = 0 if still else math.sin(now * (3.2 if self._mood in LIVELY else 1.6))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(95, 104)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(60, 40, 50, 40))
+        painter.drawEllipse(QPointF(0, 62), 48, 7)
+        painter.translate(0, 62)
+        painter.scale(1 - breath * 0.012, 1 + breath * 0.018)
+        painter.translate(0, -62)
+        self._paint_ears(painter, 0 if still else now)
+        self._paint_body(painter)
+        self._paint_face(painter, 0 if still else now)
+
+    def _paint_ears(self, painter: QPainter, now: float) -> None:
+        lift = {"sleeping": 26, "resting": 26, "idle": 8, "thinking": 4}.get(self._mood, -6)
+        twitch = math.sin(now * 9) * 2 if self._mood == "listening" else 0
+        for side in (-1, 1):
+            painter.save()
+            painter.translate(side * 36, -36)
+            painter.rotate(side * (22 + lift + twitch))
+            painter.setPen(QPen(INK, 2.6))
+            painter.setBrush(FUR)
+            painter.drawEllipse(QPointF(0, -17), 14, 25)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(EAR)
+            painter.drawEllipse(QPointF(0, -17), 7, 16)
+            painter.restore()
+
+    def _paint_body(self, painter: QPainter) -> None:
+        fluff = QPainterPath()
+        tufts = 15
+        points = []
+        for index in range(tufts):
+            angle = 2 * math.pi * index / tufts - math.pi / 2
+            points.append(QPointF(math.cos(angle) * 60, math.sin(angle) * 53 + 8))
+        fluff.moveTo(points[0])
+        for index in range(tufts):
+            after = points[(index + 1) % tufts]
+            middle = (points[index] + after) / 2
+            center = QPointF(0, 8)
+            fluff.quadTo(center + (middle - center) * 1.24, after)
+        light = QRadialGradient(QPointF(-14, -18), 92)
+        light.setColorAt(0, QColor("#ffffff"))
+        light.setColorAt(0.55, FUR)
+        light.setColorAt(1, FUR_SHADE)
+        painter.setPen(
+            QPen(INK, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        )
+        painter.setBrush(light)
+        painter.drawPath(fluff)
+        painter.setBrush(FUR)
+        for side in (-1, 1):
+            painter.drawEllipse(QPointF(side * 22, 60), 13, 7)
+
+    def _paint_face(self, painter: QPainter, now: float) -> None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(BLUSH)
+        for side in (-1, 1):
+            painter.drawEllipse(QPointF(side * 37, 17), 9, 5.5)
+        line = QPen(INK, 2.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        shut = self._mood in ("sleeping", "resting") or now > self._blink_at
+        look = QPointF(2.5, -4) if self._mood == "thinking" else QPointF(0, 0)
+        for side in (-1, 1):
+            eye = QPointF(side * 22, 2)
+            if shut:
+                painter.setPen(line)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawArc(QRectF(eye.x() - 7, eye.y() - 5, 14, 10), 200 * 16, 140 * 16)
+                continue
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(INK)
+            tall = 10.5 if self._mood == "listening" else 9
+            painter.drawEllipse(eye + look, 7.5, tall)
+            painter.setBrush(QColor("white"))
+            painter.drawEllipse(eye + look + QPointF(-2.4, -3.4), 2.8, 3.2)
+            painter.drawEllipse(eye + look + QPointF(2.4, 3.2), 1.4, 1.5)
+        painter.setPen(line)
+        if self._mood == "talking" and self._mouth > 0.08:
+            painter.setBrush(QColor("#e8757b"))
+            painter.drawEllipse(QPointF(0, 21), 5 + self._mouth * 2, 2 + self._mouth * 7)
+        elif self._mood == "thinking":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(QPointF(-3, 19), QPointF(4, 18))
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawArc(QRectF(-9, 12, 9, 8), 190 * 16, 170 * 16)
+            painter.drawArc(QRectF(0, 12, 9, 8), 180 * 16, 170 * 16)
+
+
+LIVELY = ("listening", "thinking", "talking")
+MOOD_NAMES = {
+    "sleeping": "준비 중",
+    "resting": "듣지 않는 중",
+    "idle": "부르기를 기다리는 중",
+    "listening": "듣는 중",
+    "thinking": "생각하는 중",
+    "talking": "말하는 중",
+}
+
+
+class Bubble(DesktopWindow):
+    """Text above the pet. It keeps to the screen, so it moves below when there is no room above."""
+
+    MARGIN = 18
+    TAIL = 12
+    BAR = 10
+
+    def __init__(self, pet: PetWindow) -> None:
+        super().__init__(ON_TOP | Qt.WindowType.WindowTransparentForInput)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self._pet = pet
+        self._text = ""
+        self._done = None
+        self._below = False
+        scale = QApplication.font().pointSizeF() / 9  # 9 points is the usual size of Windows text.
+        self._font = QFont("Malgun Gothic")
+        self._font.setPointSizeF(11 * scale)
+        self._room = int(264 * scale)
+        self._hide = QTimer(self, singleShot=True)
+        self._hide.timeout.connect(self.hide)
+        pet.moved.connect(self._place)
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    def say(
+        self, text: str, seconds: float | None = None, aloud: bool = False, done: float | None = None
+    ) -> None:
+        """Show text until the next one, or for some seconds. `done` (0 to 1) adds a progress bar.
+
+        `aloud` means a screen reader need not say it, for example because the pet does.
+        """
+        self._text = text
+        self._done = done
+        self.setAccessibleName(text)
+        self._hide.stop()
+        if seconds is not None:
+            self._hide.start(int(seconds * 1000))
+        self._place()
+        self.show()
+        self.update()
+        if not aloud:
+            announce(self, text)
+
+    def _bar_room(self) -> int:
+        return 0 if self._done is None else self.BAR + 6
+
+    def _place(self) -> None:
+        self.setFont(self._font)
+        box = self.fontMetrics().boundingRect(0, 0, self._room, 2000, int(WRAPPED), self._text)
+        width = max(90, box.width() + 2 * self.MARGIN + 4)
+        height = box.height() + 2 * (self.MARGIN - 6) + self.TAIL + self._bar_room()
+        pet = self._pet.geometry()
+        area = (QGuiApplication.screenAt(pet.center()) or QGuiApplication.primaryScreen()).availableGeometry()
+        left = pet.center().x() - width // 2
+        left = max(area.left() + 4, min(left, area.right() - width - 4))
+        top = pet.top() - height + 14
+        self._below = top < area.top()
+        if self._below:
+            top = pet.bottom() + 2
+        self.setGeometry(left, top, width, height)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        top = self.TAIL if self._below else 2
+        body = QRectF(2, top, self.width() - 4, self.height() - self.TAIL - 2)
+        shape = QPainterPath()
+        shape.addRoundedRect(body, 16, 16)
+        middle = max(26, min(self._pet.geometry().center().x() - self.x(), self.width() - 26))
+        edge, tip = (body.top() + 1, 1) if self._below else (body.bottom() - 1, self.height() - 1)
+        tail = QPainterPath(QPointF(middle - 9, edge))
+        tail.lineTo(middle, tip)
+        tail.lineTo(middle + 9, edge)
+        tail.closeSubpath()
+        painter.setPen(
+            QPen(INK, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        )
+        painter.setBrush(QColor("white"))
+        painter.drawPath(shape.united(tail))
+        painter.setFont(self._font)
+        words = body.adjusted(self.MARGIN - 4, 2, 4 - self.MARGIN, -2 - self._bar_room())
+        painter.drawText(words, int(WRAPPED), self._text)
+        if self._done is not None:
+            bar = QRectF(
+                body.left() + self.MARGIN, words.bottom() - 4, body.width() - 2 * self.MARGIN, self.BAR
+            )
+            painter.setPen(QPen(INK, 1.5))
+            painter.drawRoundedRect(bar, self.BAR / 2, self.BAR / 2)
+            painter.setBrush(INK)
+            painter.setClipRect(QRectF(bar.left(), bar.top(), bar.width() * self._done, bar.height()))
+            painter.drawRoundedRect(bar, self.BAR / 2, self.BAR / 2)
+
+
+WRAPPED = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap

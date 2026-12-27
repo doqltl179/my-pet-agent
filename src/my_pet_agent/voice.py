@@ -1,0 +1,170 @@
+"""The two GPU jobs: speaking with a voice clip, and designing a new clip from a description.
+
+Both functions run in a process of their own (see worker.py) and report `(name, value)` events.
+"""
+
+import multiprocessing
+import os
+import queue
+import threading
+import traceback
+
+from my_pet_agent import models
+
+STEPS_AT_ONCE = 4  # About a third of a second of speech; the first piece decides how fast an answer starts.
+# Each layer of the sound decoder looks back 72 steps. With too few steps the pieces crackle at the joins:
+# 25 did and 100 did not, measured with the real model, which the tests do not run.
+EARLIER_STEPS = 100
+STEPS_PER_LETTER = 6  # Korean needs about 2.5 model steps per syllable; more than this is a runaway clip.
+
+# The voice designer follows English descriptions far better than Korean ones.
+DESCRIBE = """Turn the user's wish for a character voice into an English instruction for a voice design model.
+Write one to three plain sentences: who is speaking, then pitch, tone, pace and mood of the voice.
+Keep everything the user asked for and add nothing that changes it. Answer with the instruction only."""
+
+
+def speak(commands, events, wav: str, wav_text: str) -> None:
+    """Say every text received. Events: loading, ready, started, level (0 to 1), finished, failed."""
+    try:
+        model = _load(models.TALK, events)
+
+        for _ in _say(
+            model, "준비됐어.", wav, wav_text
+        ):  # The first run prepares the model and is slow, so nobody hears it.
+            pass
+        events.put(("ready", None))
+        while (text := commands.get()) is not None:
+            _play(_say(model, text, wav, wav_text), events)
+            events.put(("finished", None))
+    except Exception as error:
+        traceback.print_exc()
+        events.put(("failed", _explain(error)))
+
+
+def design(commands, events, description: str, line: str, out: str) -> None:
+    """Write a clip of `line` in the described voice to `out`. Events: loading, done, failed."""
+    try:
+        import numpy as np
+        import soundfile
+
+        from my_pet_agent.claude_code import ask_once
+
+        description = ask_once(DESCRIBE, description)
+        model = _load(models.DESIGN, events)
+        clips, rate = model.generate_voice_design(
+            text=line,
+            instruct=description,
+            language="Korean",
+            max_new_tokens=40 + STEPS_PER_LETTER * len(line),
+        )
+        clip = np.asarray(clips[0], dtype=np.float32).reshape(-1)
+        soundfile.write(out, clip / max(np.abs(clip).max(), 1e-6) * 0.89, rate)
+        events.put(("done", None))
+    except Exception as error:
+        traceback.print_exc()
+        events.put(("failed", _explain(error)))
+
+
+def _load(which: tuple[str, str], events):
+    import torch
+
+    threading.Thread(target=_end_with_app, daemon=True).start()
+    if not torch.cuda.is_available():
+        raise RuntimeError("NVIDIA 그래픽카드를 찾지 못했습니다.")
+    from faster_qwen3_tts import FasterQwen3TTS
+
+    folder = models.fetch(which, None, lambda done, total: events.put(("loading", (done, total))))
+    return FasterQwen3TTS.from_pretrained(str(folder))
+
+
+def _end_with_app() -> None:
+    """Give the graphics memory back even when the app was killed."""
+    multiprocessing.parent_process().join()
+    os._exit(0)
+
+
+def _explain(error: Exception) -> str:
+    if type(error).__name__ == "OutOfMemoryError":
+        return "그래픽 메모리가 부족합니다."
+    return str(error).splitlines()[0][:200] if str(error) else type(error).__name__
+
+
+def _say(model, text: str, wav: str, wav_text: str):
+    """Yield the sound of `text` while it is being made.
+
+    The library can do this too, but its decoder gets only 25 earlier steps after the first two seconds.
+    """
+    import torch
+    from faster_qwen3_tts.streaming import fast_generate_streaming
+
+    with torch.inference_mode():
+        parts, talker, config, embeds, mask, trailing, padding, clip = model._prepare_generation(
+            text=text, language="Korean", ref_audio=wav, ref_text=wav_text
+        )
+    steps = fast_generate_streaming(
+        talker,
+        embeds,
+        mask,
+        trailing,
+        padding,
+        config,
+        model.predictor_graph,
+        model.talker_graph,
+        max_new_tokens=40 + STEPS_PER_LETTER * len(text),
+        chunk_size=STEPS_AT_ONCE,
+    )
+    yield from _sound(parts.speech_tokenizer.decode, clip, (codes for codes, _ in steps))
+
+
+def _sound(decode, clip, pieces):
+    """Turn each piece of codes into the sound that follows the pieces before it, starting after `clip`."""
+    import numpy as np
+    import torch
+
+    codes = clip
+    for piece in pieces:
+        codes = torch.cat([codes.to(piece.device), piece])[-(EARLIER_STEPS + len(piece)) :]
+        with torch.inference_mode():
+            sounds, rate = decode({"audio_codes": codes.unsqueeze(0)})
+        sound = np.asarray(sounds[0], dtype=np.float32).reshape(-1)
+        yield sound[-(len(sound) // len(codes) * len(piece)) :], rate
+
+
+def _play(chunks, events) -> None:
+    """Play chunks while later ones are still being made."""
+    import numpy as np
+    import sounddevice
+
+    waiting: queue.Queue = queue.Queue()
+    problems = []
+
+    def write() -> None:
+        try:
+            first, rate = waiting.get()
+            if first is None:
+                return
+            piece = rate // 20
+            with sounddevice.OutputStream(
+                samplerate=rate, channels=1, dtype="float32", latency=0.15
+            ) as speaker:
+                events.put(("started", None))
+                chunk = first
+                while chunk is not None:
+                    for at in range(0, len(chunk), piece):
+                        part = chunk[at : at + piece]
+                        speaker.write(part.reshape(-1, 1))
+                        events.put(("level", min(1.0, float(np.sqrt(np.mean(part**2))) * 6)))
+                    chunk, _ = waiting.get()
+        except Exception as error:
+            problems.append(error)
+
+    player = threading.Thread(target=write)
+    player.start()
+    try:
+        for chunk, rate in chunks:
+            waiting.put((chunk, rate))
+    finally:
+        waiting.put((None, 0))
+        player.join()
+    if problems:
+        raise problems[0]

@@ -1,0 +1,134 @@
+"""The pet's side of the conversation: what it is told about itself, and one answer per question."""
+
+import json
+import re
+import threading
+from datetime import datetime
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from my_pet_agent import claude_code
+
+ANSWER_TIMEOUT_MS = 30_000
+CUT_OFF = "Claude와 연결이 끊겼어. 다시 불러 줄래?"
+
+PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야.
+
+- 네 답은 그대로 목소리로 읽히고 말풍선에 뜬다. 한국어 반말로, 다정하게, 한두 문장으로 짧게 말해.
+- 글자로만 말해. 이모지, 별표로 쓴 동작, 목록, 링크, 코드, 영어 약자는 쓰지 마.
+  숫자는 소리 나는 대로 한글로 써.
+- 사용자의 말은 음성 인식으로 받아 적은 것이라 틀린 글자가 있을 수 있어.
+  뜻이 통하면 자연스럽게 알아듣고, 정말 모르겠으면 짧게 다시 물어봐.
+- 너는 아직 화면이나 사용 기록을 볼 수 없고, 앱을 켜거나 알림을 맞출 수도 없어.
+  할 수 있는 척하거나 모르는 것을 지어내지 마.
+- 대괄호 안의 시각은 참고용이야. 물어볼 때만 말해.
+"""
+
+
+class Brain(QObject):
+    answered = Signal(str)
+    failed = Signal(str)
+    _opened = Signal(object, object)
+    _refused = Signal(object, str)
+    _replied = Signal(object, str)
+    _broke = Signal(object, str)
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self._prompt = PROMPT.format(name=name)
+        self._chat = None  # Marks the current conversation; events of earlier ones are ignored.
+        self._process = None
+        self._question = None
+        self._too_long = QTimer(self, singleShot=True, interval=ANSWER_TIMEOUT_MS)
+        self._too_long.timeout.connect(
+            lambda: self._on_broke(self._chat, "대답이 너무 오래 걸려. 다시 불러 줄래?")
+        )
+        self._opened.connect(self._on_opened)
+        self._refused.connect(self._on_refused)
+        self._replied.connect(self._on_replied)
+        self._broke.connect(self._on_broke)
+
+    def start(self) -> None:
+        """Open a new conversation ahead of time, so that the first answer is quick too."""
+        self.close()
+        self._chat = object()
+        threading.Thread(target=self._talk, args=(self._chat,), daemon=True).start()
+
+    def ask(self, text: str) -> None:
+        if self._chat is None:
+            self.start()
+        now = datetime.now()
+        day = "월화수목금토일"[now.weekday()]
+        content = f"[{now:%Y-%m-%d} {day}요일 {now:%H:%M}] {text}"
+        message = {"type": "user", "message": {"role": "user", "content": content}}
+        self._question = json.dumps(message, ensure_ascii=False) + "\n"
+        self._too_long.start()
+        if self._process is not None:
+            self._send()
+
+    def close(self) -> None:
+        self._too_long.stop()
+        if self._process is not None:
+            claude_code.close_chat(self._process)
+        self._chat = self._process = self._question = None
+
+    def _talk(self, chat) -> None:
+        try:
+            process = claude_code.open_chat(self._prompt)
+        except (RuntimeError, OSError) as error:
+            self._refused.emit(chat, str(error))
+            return
+        self._opened.emit(chat, process)
+        for line in process.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "system" and event.get("apiKeySource", "none") != "none":
+                self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
+            elif event.get("type") == "result" and event.get("is_error"):
+                self._broke.emit(chat, f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip())
+            elif event.get("type") == "result":
+                self._replied.emit(chat, speakable(event.get("result") or ""))
+        self._broke.emit(chat, CUT_OFF)
+
+    def _send(self) -> None:
+        try:
+            self._process.stdin.write(self._question)
+            self._process.stdin.flush()
+        except OSError:
+            self._on_broke(self._chat, CUT_OFF)
+
+    def _on_opened(self, chat, process) -> None:
+        if chat is not self._chat:
+            claude_code.close_chat(process)
+            return
+        self._process = process
+        if self._question is not None:
+            self._send()
+
+    def _on_refused(self, chat, reason: str) -> None:
+        if chat is self._chat:
+            self.close()
+            self.failed.emit(reason)
+
+    def _on_replied(self, chat, text: str) -> None:
+        if chat is self._chat:
+            self._too_long.stop()
+            self._question = None
+            self.answered.emit(text or "음, 뭐라고 해야 할지 모르겠어.")
+
+    def _on_broke(self, chat, reason: str) -> None:
+        if chat is not self._chat:
+            return
+        asked = self._question is not None
+        self.close()
+        if asked:
+            self.failed.emit(reason)
+
+
+def speakable(text: str) -> str:
+    """Remove what cannot be read aloud: acted-out *gestures*, emoji and markup."""
+    text = re.sub(r"\*[^*\n]+\*", " ", text.replace("**", ""))
+    text = re.sub(r"[^\w\s.,!?~…'\"%:()·-]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()

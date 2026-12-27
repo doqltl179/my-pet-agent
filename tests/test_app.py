@@ -1,0 +1,367 @@
+"""The conversation flow, with the microphone, Claude and the voice replaced by stand-ins."""
+
+import pytest
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QApplication
+
+from my_pet_agent import app, pet_window, settings
+
+
+class FakeEars(QObject):
+    ready, speaking, quiet, heard, failed = Signal(), Signal(), Signal(), Signal(str), Signal(str)
+    loading = Signal(float, float)
+
+    def __init__(self, name):
+        super().__init__()
+        self.covered = False
+        self.on = False
+
+    def start(self):
+        self.on = True
+
+    def stop(self):
+        self.on = False
+
+    def cover(self):
+        self.covered = True
+
+    def uncover(self):
+        self.covered = False
+
+
+class FakeBrain(QObject):
+    answered, failed = Signal(str), Signal(str)
+
+    def __init__(self, name):
+        super().__init__()
+        self.asked = []
+
+    def start(self):
+        pass
+
+    def close(self):
+        pass
+
+    def ask(self, text):
+        self.asked.append(text)
+
+
+class FakeWorker(QObject):
+    event = Signal(str, object)
+
+    def __init__(self):
+        super().__init__()
+        self.running = False
+        self.said = []
+
+    def start(self, target, *args):
+        self.running = True
+
+    def send(self, text):
+        self.said.append(text)
+
+    def stop(self):
+        self.running = False
+
+
+@pytest.fixture
+def new_pet(monkeypatch, tmp_path):
+    """A pet that is still getting ready."""
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings, "HOME", tmp_path)
+    monkeypatch.setattr(app, "Ears", FakeEars)
+    monkeypatch.setattr(app, "Brain", FakeBrain)
+    monkeypatch.setattr(app, "Worker", FakeWorker)
+    monkeypatch.setattr(app, "screen_reader_running", lambda: False)
+    pet = app.Pet()
+    pet.start()
+    yield pet
+    pet.close()
+
+
+@pytest.fixture
+def pet(new_pet):
+    new_pet.ears.ready.emit()
+    new_pet.voice.event.emit("ready", None)
+    return new_pet
+
+
+def finish(timer):
+    """Let a running timer end now."""
+    assert timer.isActive()
+    timer.stop()
+    timer.timeout.emit()
+
+
+def test_speech_for_someone_else_never_reaches_claude(pet):
+    pet.ears.heard.emit("오늘 저녁 뭐 먹을까?")
+    assert pet.brain.asked == []
+    assert pet.state == "idle"
+
+
+def test_a_call_is_answered_with_voice_and_bubble(pet):
+    pet.ears.heard.emit("모모야 뭐 해?")
+    assert pet.brain.asked == ["모모야 뭐 해?"]
+    assert pet.ears.covered
+    pet.brain.answered.emit("너 기다렸지!")
+    assert pet.voice.said == ["너 기다렸지!"]
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == "너 기다렸지!"
+    assert not pet.bubble._hide.isActive()  # Stays until the pet has said all of it.
+    pet.voice.event.emit("finished", None)
+    assert pet.bubble._hide.remainingTime() > 0
+    assert pet.ears.covered
+    finish(pet._listen_again)
+    assert not pet.ears.covered
+
+
+def test_the_name_is_not_needed_right_after_an_answer(pet):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    pet.ears.heard.emit("나도 보고 싶었어")
+    assert pet.brain.asked[-1] == "나도 보고 싶었어"
+
+
+def test_the_name_is_needed_again_later(pet):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    finish(pet._talk_on)
+    pet.ears.heard.emit("밥 먹으러 가자")
+    assert len(pet.brain.asked) == 1
+
+
+def test_noise_after_an_answer_does_not_keep_the_pet_listening(pet):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    pet.ears.speaking.emit()
+    assert pet._talk_on.remainingTime() > app.TALK_ON_MS
+    pet.ears.quiet.emit()
+    assert pet._talk_on.remainingTime() <= app.TALK_ON_MS
+    pet._open_until = 0
+    pet.ears.speaking.emit()
+    pet.ears.quiet.emit()
+    assert pet._talk_on.remainingTime() == 0
+
+
+def test_only_the_name_gets_a_greeting(pet):
+    pet.ears.heard.emit("모모야")
+    finish(pet._greet)
+    assert pet.brain.asked == []
+    assert pet.voice.said == [app.GREETING]
+
+
+def test_the_sentence_after_the_name_replaces_the_greeting(pet):
+    pet.ears.heard.emit("모모야")
+    pet.ears.speaking.emit()
+    assert not pet._greet.isActive()
+    pet.ears.heard.emit("오늘 며칠이야?")
+    assert pet.brain.asked == ["오늘 며칠이야?"]
+
+
+def test_without_a_voice_the_bubble_answers(pet):
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.brain.answered.emit("너 기다렸지!")
+    pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
+    assert pet.bubble.text == "너 기다렸지!"
+    assert pet._listen_again.remainingTime() <= app.ECHO_MS
+    assert pet.bubble._hide.remainingTime() > app.TALK_ON_MS + 3000  # Time to read it.
+    finish(pet._listen_again)
+    pet.ears.heard.emit("그랬구나")
+    pet.brain.answered.emit("응!")
+    assert pet.bubble.text == "응!"
+
+
+def test_the_pet_does_not_hear_a_screen_reader(pet, monkeypatch):
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.brain.answered.emit("너 기다렸지!")
+    assert pet.ears.covered
+    assert pet._listen_again.remainingTime() > 3000
+
+
+def test_a_failed_answer_is_explained_and_can_be_retried(pet):
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.brain.failed.emit("연결이 끊겼어.")
+    assert pet.bubble.text == "연결이 끊겼어."
+    assert not pet.ears.covered
+    pet.ears.heard.emit("모모야 뭐 해?")
+    assert len(pet.brain.asked) == 2
+
+
+def test_turning_listening_off_during_an_answer_ends_the_conversation(pet):
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet._listening.trigger()
+    assert not pet.ears.on
+    pet.brain.answered.emit("너 기다렸지!")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "idle"
+
+
+def test_making_a_voice_while_the_pet_talks_does_not_block_it(pet):
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.brain.answered.emit("너 기다렸지!")
+    pet.settings.graphics_needed.emit()
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
+def test_the_pet_does_not_listen_to_voice_samples(pet):
+    pet._open_settings()
+    assert pet.ears.covered
+    pet.ears.heard.emit("모모야 안녕")  # Heard just before the window opened.
+    pet.brain.answered.emit("안녕!")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.ears.covered
+    pet.settings.close()
+    assert pet.ears.covered
+    assert pet.window.accessibleDescription() == "듣지 않는 중"
+
+
+def test_opening_the_settings_ends_the_conversation(pet):
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    pet.ears.speaking.emit()
+    pet._open_settings()
+    assert pet.state == "idle"
+    pet.settings.close()
+
+
+def test_an_answer_does_not_hide_a_microphone_problem(pet):
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.brain.answered.emit("너 기다렸지!")
+    pet.voice.event.emit("started", None)
+    pet.ears.failed.emit("마이크 소리가 끊겼습니다.")
+    pet.voice.event.emit("finished", None)
+    assert "마이크" in pet.bubble.text
+
+
+def test_getting_ready_does_not_interrupt_a_conversation(pet):
+    pet._greeted = False
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.voice.event.emit("ready", None)
+    assert pet.state == "thinking"
+    assert pet.ears.covered
+
+
+def test_a_sign_in_problem_replaces_the_welcome(pet):
+    pet._greeted = False
+    pet.brain.failed.emit("로그인되어 있지 않아.")
+    pet.voice.event.emit("ready", None)
+    assert pet.bubble.text == "로그인되어 있지 않아."
+
+
+def test_an_old_sign_in_problem_is_forgotten_after_an_answer(pet):
+    pet._greeted = False
+    pet.brain.failed.emit("로그인되어 있지 않아.")
+    test_a_call_is_answered_with_voice_and_bubble(pet)
+    finish(pet._talk_on)
+    pet.voice.event.emit("ready", None)
+    assert "준비됐어" in pet.bubble.text
+
+
+def test_the_bubble_shows_how_much_is_downloaded(new_pet):
+    new_pet.ears.loading.emit(100e6, 100e6)
+    assert new_pet.bubble.text == app.GETTING_READY
+
+    new_pet.voice.event.emit("loading", (900e6, 1900e6))
+    assert "50%" in new_pet.bubble.text
+    assert "2.0GB 중 1.0GB" in new_pet.bubble.text
+    assert new_pet.bubble._done == 0.5
+
+    new_pet.voice.event.emit("loading", (1900e6, 1900e6))
+    assert new_pet.bubble.text == app.GETTING_READY
+    assert new_pet.bubble._done is None
+
+
+def test_downloading_does_not_hide_a_microphone_problem(new_pet):
+    new_pet.ears.failed.emit("마이크로 들을 수 없습니다.")
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    assert "마이크로 들을 수 없습니다." in new_pet.bubble.text
+
+
+def test_downloading_does_not_interrupt_a_conversation(pet):
+    pet.ears.heard.emit("모모야, 뭐 해?")
+    pet.voice.event.emit("loading", (1e9, 2e9))
+    assert pet.bubble.text == "…"
+
+
+def test_downloading_does_not_cut_an_answer_short(new_pet):
+    new_pet.ears.ready.emit()
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    new_pet.ears.heard.emit("모모야, 뭐 해?")
+    new_pet.brain.answered.emit("목소리가 아직 없어서 글로 답해.")
+    finish(new_pet._listen_again)
+    finish(new_pet._talk_on)
+    assert new_pet.state == "idle"
+    new_pet.voice.event.emit("loading", (1.1e9, 2e9))
+    assert new_pet.bubble.text == "목소리가 아직 없어서 글로 답해."
+
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (1.2e9, 2e9))
+    assert "60%" in new_pet.bubble.text
+
+
+def test_downloading_does_not_hide_a_sign_in_problem(new_pet):
+    new_pet.brain.failed.emit("로그인이 필요해.")
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    assert new_pet.bubble.text == "로그인이 필요해."
+
+
+def test_a_screen_reader_does_not_hear_every_change_of_a_download(new_pet, monkeypatch):
+    said = []
+    monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text.split("\n")[0][-3:]))
+    now = 1000.0
+    monkeypatch.setattr(app.time, "monotonic", lambda: now)
+    for percent in range(5, 65, 5):
+        new_pet.voice.event.emit("loading", (percent * 1e7, 1e9))
+        now += 6
+    assert said == [" 5%", "20%", "35%", "50%"]
+
+
+def test_a_voice_that_is_downloaded_later_is_announced(pet):
+    pet.bubble.hide()
+    pet.voice.event.emit("loading", (2e9, 2e9))
+    pet.voice.event.emit("ready", None)
+    assert pet.bubble.text == "이제 목소리로 말할 수 있어."
+
+
+def test_a_stopped_download_leaves_the_bubble(new_pet):
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    new_pet.settings.graphics_needed.emit()
+    assert new_pet.bubble.text == app.GETTING_READY
+
+    new_pet.ears.ready.emit()
+    new_pet.voice.event.emit("failed", "연결이 끊겼어.")
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    assert new_pet.bubble.isVisible()
+    new_pet.settings.graphics_needed.emit()
+    assert not new_pet.bubble.isVisible()
+
+
+def test_a_later_download_leaves_the_bubble_when_nothing_arrives(pet):
+    pet.bubble.hide()
+    pet.voice.event.emit("loading", (1e9, 2e9))
+    assert 0 < pet.bubble._hide.remainingTime() <= app.LOADING_PAUSE_SECONDS * 1000
+
+
+def test_downloading_stays_quiet_after_listening_is_turned_off(new_pet):
+    new_pet.voice.event.emit("loading", (1.0, 4.0))
+    new_pet._listening.trigger()
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (2.0, 4.0))
+    assert not new_pet.bubble.isVisible()
+    new_pet._listening.trigger()
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (3.0, 4.0))
+    assert "75%" in new_pet.bubble.text
+
+
+def test_the_pet_does_not_ask_to_be_called_while_it_is_not_listening(new_pet):
+    new_pet._listening.trigger()
+    new_pet.voice.event.emit("ready", None)
+    assert "준비됐어" not in new_pet.bubble.text
+    new_pet._listening.trigger()
+    new_pet.ears.ready.emit()
+    assert not new_pet.ears.covered
+    new_pet.ears.heard.emit("모모야, 뭐 해?")
+    assert new_pet.brain.asked == ["모모야, 뭐 해?"]

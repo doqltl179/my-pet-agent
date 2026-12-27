@@ -1,0 +1,183 @@
+"""Choose the pet's voice, or make a new one from a description."""
+
+import tempfile
+from pathlib import Path
+
+import sounddevice
+import soundfile
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from my_pet_agent import models, settings
+from my_pet_agent.pet_window import announce
+from my_pet_agent.voice import design
+from my_pet_agent.worker import Worker
+
+ABOUT_MAKING = (
+    "30초쯤 걸립니다. 처음에는 약 4.5GB 모델도 내려받습니다. 적은 설명은 Claude가 영어로 다듬습니다."
+)
+
+
+class SettingsWindow(QWidget):
+    opened = Signal()
+    closed = Signal()
+    graphics_needed = Signal()  # The pet's voice must stop first: two models may not fit in graphics memory.
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("펫 설정")
+        self.setMinimumWidth(460)
+        self._draft = Path(tempfile.gettempdir()) / "my-pet-agent-draft.wav"
+        self._described = ""
+        self._designer = Worker()
+        self._designer.event.connect(self._on_designed)
+
+        self._voices = QComboBox()
+        self._listen = QPushButton("들어보기")
+        self._apply = QPushButton("이 목소리로 바꾸기")
+        choose = QGroupBox("목소리 고르기")
+        row = QHBoxLayout(choose)
+        row.addWidget(self._voices, 1)
+        row.addWidget(self._listen)
+        row.addWidget(self._apply)
+
+        self._description = QPlainTextEdit()
+        self._description.setPlaceholderText(
+            "예: 작고 장난기 많은 요정. 높고 맑은 목소리로 빠르고 또박또박 말한다."
+        )
+        self._description.setTabChangesFocus(True)
+        self._description.setFixedHeight(84)
+        self._make = QPushButton("만들기")
+        self._listen_draft = QPushButton("다시 듣기")
+        self._name = QLineEdit()
+        self._save = QPushButton("저장하고 적용")
+        self._status = QLabel(ABOUT_MAKING)
+        self._status.setWordWrap(True)
+        self._loading = QProgressBar()
+        self._loading.setAccessibleName("모델 내려받기")
+        self._loading.hide()
+        create = QGroupBox("새 목소리 만들기")
+        form = QFormLayout(create)
+        form.addRow("어떤 목소리인가요?", self._description)
+        making = QHBoxLayout()
+        making.addWidget(self._make)
+        making.addWidget(self._listen_draft)
+        making.addStretch()
+        form.addRow(making)
+        form.addRow("목소리 이름", self._name)
+        form.addRow(self._save)
+        form.addRow(self._status)
+        form.addRow(self._loading)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(choose)
+        layout.addWidget(create)
+        layout.addWidget(QLabel("이 창이 열려 있는 동안 펫은 듣지 않습니다."))
+
+        self._listen.clicked.connect(lambda: self._play(settings.voices()[self._voices.currentText()].wav))
+        self._apply.clicked.connect(self._apply_choice)
+        self._make.clicked.connect(self._start_making)
+        self._listen_draft.clicked.connect(lambda: self._play(self._draft))
+        self._save.clicked.connect(self._save_draft)
+        self._description.textChanged.connect(self._refresh)
+        self._name.textChanged.connect(self._refresh)
+        self._refresh()
+
+    def showEvent(self, event) -> None:
+        self._voices.clear()
+        self._voices.addItems(list(settings.voices()))
+        self._voices.setCurrentText(settings.chosen_voice().name)
+        self.opened.emit()
+        super().showEvent(event)
+
+    def closeEvent(self, event) -> None:
+        sounddevice.stop()
+        if self._designer.running:
+            self._designer.stop()
+            self._tell("만들기를 그만두었습니다.")
+        self._refresh()
+        self.closed.emit()
+        super().closeEvent(event)
+
+    def _refresh(self) -> None:
+        busy = self._designer.running
+        if not busy:
+            self._loading.hide()
+        drafted = bool(self._described) and not busy
+        self._make.setEnabled(not busy and bool(self._description.toPlainText().strip()))
+        self._listen_draft.setEnabled(drafted)
+        self._save.setEnabled(drafted and bool(self._name.text().strip()))
+
+    def _tell(self, text: str) -> None:
+        self._status.setText(text)
+        announce(self, text)
+
+    def _play(self, wav: Path) -> None:
+        try:
+            sounddevice.play(*soundfile.read(wav, dtype="float32"))
+        except Exception as error:
+            self._tell(f"소리를 낼 수 없습니다. {error}")
+
+    def _apply_choice(self) -> None:
+        settings.choose_voice(self._voices.currentText())
+        self._tell(f"'{self._voices.currentText()}' 목소리로 바꿨습니다. 창을 닫으면 새 목소리로 말합니다.")
+
+    def _start_making(self) -> None:
+        self._described = ""
+        self._making = self._description.toPlainText().strip()
+        self.graphics_needed.emit()
+        self._designer.start(design, self._making, settings.SAMPLE_LINE, str(self._draft))
+        self._refresh()
+        self._tell(f"목소리를 만드는 중입니다. {ABOUT_MAKING}")
+
+    def _on_loading(self, done: float, total: float) -> None:
+        if done >= total:
+            self._loading.hide()
+            self._tell("모델을 다 받았습니다. 목소리를 만드는 중입니다.")
+            return
+        text = f"모델을 내려받는 중입니다. {models.amount(done, total)}"
+        if self._loading.isHidden():
+            self._loading.show()
+            self._tell(text)
+        self._status.setText(text)
+        self._loading.setValue(int(100 * done / total))
+
+    def _on_designed(self, name: str, value: object) -> None:
+        if name == "loading":
+            self._on_loading(*value)
+            return
+        if name == "done":
+            self._described = self._making
+            self._tell(
+                "다 만들었습니다. 마음에 들면 이름을 적고 저장하세요. 다시 만들면 매번 조금씩 달라집니다."
+            )
+            self._play(self._draft)
+        else:
+            self._tell(f"목소리를 만들지 못했습니다. {value}")
+        self._refresh()
+
+    def _save_draft(self) -> None:
+        name = self._name.text().strip()
+        try:
+            settings.save_voice(name, self._draft, self._described)
+        except (ValueError, OSError) as error:
+            self._tell(str(error))
+            return
+        self._voices.addItem(name)
+        self._voices.setCurrentText(name)
+        self._name.clear()
+        self._described = ""
+        self._refresh()
+        self._apply_choice()
