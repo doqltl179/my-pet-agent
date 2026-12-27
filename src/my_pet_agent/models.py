@@ -18,6 +18,12 @@ HEAR_FILES = [
     "joiner-epoch-99-avg-1.int8.onnx",
     "tokens.txt",
 ]
+# This one also tells which language it heard.
+HEAR_JAPANESE = (
+    "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+    "2365baeacb507f821a0c8120fcee3d484dba7a07",
+)
+HEAR_JAPANESE_FILES = ["model.int8.onnx", "tokens.txt"]
 SPEECH_DETECTOR_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 SPEECH_DETECTOR_SHA256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
 

@@ -47,10 +47,26 @@ $env:UV_HTTP_TIMEOUT = '300'
 
 ## 사용법
 
-- "모모야, 오늘 무슨 요일이야?"처럼 이름을 넣어 부릅니다. 이름만 불러도 됩니다.
+- "모모야, 오늘 무슨 요일이야?"처럼 이름을 넣어 부릅니다. 이름만 불러도 됩니다. 일본어로는 "モモちゃん、今日は何曜日？"처럼 부릅니다.
 - 대답이 끝나거나 이름만 부른 뒤 8초 안에 이어서 말하면 이름을 다시 부르지 않아도 됩니다.
 - 펫을 끌면 자리를 옮길 수 있습니다.
 - 펫이나 작업 표시줄 알림 영역의 아이콘을 오른쪽 클릭하면 설정, 듣기 끄기, 종료가 나옵니다.
+
+### 대화 언어
+
+한국어와 일본어를 알아듣고, 부른 말의 언어로 대답합니다. "모모!"나 "응"처럼 짧은 말은 두 언어가 비슷하게 들려서 직전까지 쓰던 언어를 따릅니다. 처음 켰을 때는 한국어입니다.
+
+한 언어만 쓴다면 설정의 "대화 언어"에서 고정하세요. 짧은 말도 그 언어로 알아듣습니다.
+
+아래는 합성 음성으로 잰 결과입니다. "부르는 말에 맞추기"는 한국어로 이야기하던 중에 잰 값입니다.
+
+| 설정 | 한국어로 부르기 | 일본어로 부르기 | 여섯 글자 이상에서 언어를 맞힘 |
+|---|---|---|---|
+| 부르는 말에 맞추기 | 48번 중 43번 | 70번 중 64번 | 100번 중 99번 |
+| 한국어만 | 48번 중 41번 | - | - |
+| 일본어만 | - | 70번 중 68번 | - |
+
+이름을 부르지 않은 말 138번에는 한 번도 대답하지 않았습니다.
 
 ### 목소리 바꾸기
 
@@ -67,7 +83,7 @@ $env:UV_HTTP_TIMEOUT = '300'
 
 - 합성 음성으로만 시험했습니다. 실제 마이크와 사람 목소리로는 부름을 놓치거나 잘못 알아들을 수 있습니다.
 - 펫이 말하는 동안에는 듣지 않습니다.
-- 한국어로만 대화합니다.
+- 한국어와 일본어로만 대화합니다. 펫의 안내 글과 설정은 한국어입니다.
 
 ## 개발
 
@@ -83,4 +99,4 @@ uv run ruff check
 
 ## 라이선스
 
-[MIT](LICENSE). 음성 모델은 처음 실행할 때 따로 내려받으며 각자의 라이선스를 따릅니다: [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base), [sherpa-onnx 한국어 음성 인식](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24), [Silero VAD](https://github.com/snakers4/silero-vad).
+[MIT](LICENSE). 음성 모델은 처음 실행할 때 따로 내려받으며 각자의 라이선스를 따릅니다: [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base), [sherpa-onnx 한국어 음성 인식](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24), FunAudioLLM의 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)([sherpa-onnx용 변환본](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17), [FunASR 모델 라이선스](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)), [Silero VAD](https://github.com/snakers4/silero-vad).

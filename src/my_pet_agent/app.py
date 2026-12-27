@@ -10,15 +10,15 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from my_pet_agent import models, settings
 from my_pet_agent.brain import Brain
-from my_pet_agent.call import is_call, is_only_name
+from my_pet_agent.call import NAME, is_call, is_only_name
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import Bubble, PetWindow, screen_reader_running
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.worker import Worker
 
-NAME = "모모"
-GREETING = "응, 왜 불렀어?"
+GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
+HOW_TO_CALL = {"ko": f"{NAME}야", "ja": "モモちゃん"}
 GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
@@ -53,7 +53,7 @@ class Pet(QObject):
         self._open_until = 0.0
 
         self._greet = QTimer(self, singleShot=True, interval=GREETING_WAIT_MS)
-        self._greet.timeout.connect(lambda: self._reply(GREETING))
+        self._greet.timeout.connect(lambda: self._reply(GREETING[self.ears.language]))
         self._talk_on = QTimer(self, singleShot=True)
         self._talk_on.timeout.connect(self._rest)
         self._forget = QTimer(self, singleShot=True, interval=FORGET_MS)
@@ -93,7 +93,7 @@ class Pet(QObject):
         self.tray.show()
         self.bubble.say(GETTING_READY)
         self.brain.start()
-        self.ears.start()
+        self._start_ears()
         self._start_voice()
 
     def close(self) -> None:
@@ -120,6 +120,10 @@ class Pet(QObject):
         if tell:
             self._told_tenth, self._told_at = tenth, now
         self.bubble.say(self._progress, seconds, aloud=not tell, done=done / total)
+
+    def _start_ears(self) -> None:
+        self._language = settings.language()
+        self.ears.start(self._language)
 
     def _on_ears_ready(self) -> None:
         self._ears_ready = True
@@ -158,7 +162,7 @@ class Pet(QObject):
         if self._brain_problem:
             self.bubble.say(self._brain_problem)
             return
-        hello = f"준비됐어! '{NAME}야' 하고 불러 줘."
+        hello = f"준비됐어! '{HOW_TO_CALL[self.ears.language]}' 하고 불러 줘."
         if self._voice_problem:
             hello += f" 목소리는 못 내서 글로만 답할게. {self._voice_problem}"
         self.bubble.say(hello, reading_seconds(hello))
@@ -198,10 +202,11 @@ class Pet(QObject):
         if self.state == "open":
             self._talk_on.start(max(0, int((self._open_until - time.monotonic()) * 1000)))
 
-    def _on_heard(self, text: str) -> None:
-        if self.state not in ("idle", "open") or (self.state == "idle" and not is_call(text, NAME)):
+    def _on_heard(self, text: str, language: str) -> None:
+        if self.state not in ("idle", "open") or (self.state == "idle" and not is_call(text)):
             return
-        if is_only_name(text, NAME):
+        self.ears.language = language
+        if is_only_name(text):
             self._stay_open()
             self._greet.start()
             return
@@ -210,7 +215,7 @@ class Pet(QObject):
         self._forget.stop()
         self._set_state("thinking")
         self.bubble.say("…", aloud=True)
-        self.brain.ask(text)
+        self.brain.ask(text, language)
 
     def _on_answered(self, text: str) -> None:
         self._brain_problem = None
@@ -293,10 +298,13 @@ class Pet(QObject):
         QTimer.singleShot(ECHO_MS, self._refresh)
         if not self.voice.running or settings.chosen_voice() != self._clip:
             self._start_voice()
+        if self._listening.isChecked() and settings.language() != self._language:
+            self.ears.stop()
+            self._start_ears()
 
     def _toggle_listening(self) -> None:
         if self._listening.isChecked():
-            self.ears.start()
+            self._start_ears()
             self._refresh()
             self.bubble.say("이제 다시 들을게.", 3)
         else:

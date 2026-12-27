@@ -12,16 +12,17 @@ from my_pet_agent import claude_code
 ANSWER_TIMEOUT_MS = 30_000
 CUT_OFF = "Claude와 연결이 끊겼어. 다시 불러 줄래?"
 
-PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야.
+PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "モモ"야.
 
-- 네 답은 그대로 목소리로 읽히고 말풍선에 뜬다. 한국어 반말로, 다정하게, 한두 문장으로 짧게 말해.
+- 네 답은 그대로 목소리로 읽히고 말풍선에 뜬다. 반말로, 다정하게, 한두 문장으로 짧게 말해.
+- 방금 들은 말이 한국어면 한국어로만, 일본어면 일본어로만 답해. 앞에서 다른 언어로 이야기했어도 그래.
 - 글자로만 말해. 이모지, 별표로 쓴 동작, 목록, 링크, 코드, 영어 약자는 쓰지 마.
-  숫자는 소리 나는 대로 한글로 써.
+  한국어로 답할 때 숫자는 소리 나는 대로 한글로 써.
 - 사용자의 말은 음성 인식으로 받아 적은 것이라 틀린 글자가 있을 수 있어.
   뜻이 통하면 자연스럽게 알아듣고, 정말 모르겠으면 짧게 다시 물어봐.
 - 너는 아직 화면이나 사용 기록을 볼 수 없고, 앱을 켜거나 알림을 맞출 수도 없어.
   할 수 있는 척하거나 모르는 것을 지어내지 마.
-- 대괄호 안의 시각은 참고용이야. 물어볼 때만 말해.
+- 대괄호 안의 시각은 참고용이야. 물어볼 때만, 대괄호를 옮기지 말고 네 말로 말해.
 """
 
 
@@ -54,12 +55,12 @@ class Brain(QObject):
         self._chat = object()
         threading.Thread(target=self._talk, args=(self._chat,), daemon=True).start()
 
-    def ask(self, text: str) -> None:
+    def ask(self, text: str, language: str) -> None:
         if self._chat is None:
             self.start()
         now = datetime.now()
-        day = "월화수목금토일"[now.weekday()]
-        content = f"[{now:%Y-%m-%d} {day}요일 {now:%H:%M}] {text}"
+        days, day = ("月火水木金土日", "曜日") if language == "ja" else ("월화수목금토일", "요일")
+        content = f"[{now:%Y-%m-%d} {days[now.weekday()]}{day} {now:%H:%M}] {text}"
         message = {"type": "user", "message": {"role": "user", "content": content}}
         self._question = json.dumps(message, ensure_ascii=False) + "\n"
         self._too_long.start()
@@ -130,5 +131,5 @@ class Brain(QObject):
 def speakable(text: str) -> str:
     """Remove what cannot be read aloud: acted-out *gestures*, emoji and markup."""
     text = re.sub(r"\*[^*\n]+\*", " ", text.replace("**", ""))
-    text = re.sub(r"[^\w\s.,!?~…'\"%:()·-]", " ", text)
+    text = re.sub(r"[^\w\s.,!?~…'\"%:()·、。！？「」〜-]", " ", text)
     return re.sub(r"\s+", " ", text).strip()

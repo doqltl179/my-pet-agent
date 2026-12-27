@@ -1,20 +1,45 @@
-"""Decide whether a sentence was meant for the pet."""
+"""Decide in which language a sentence was spoken, and whether it was meant for the pet."""
 
 import re
 
-LETTERS_BEFORE_NAME = 2  # Allows "야 모모야" and "저기 모모야", but not a name in the middle of a story.
+NAME = "모모"
+NAME_IN_JAPANESE = "もも"
+
+# Letters allowed first: "야 모모야" and "저기 모모야", but not a name in the middle of a story.
+BEFORE_NAME = 2
+CALL = f"(?:{NAME}[야아]?|{NAME_IN_JAPANESE}(?:ちゃん|や)?)"
+KATAKANA_TO_HIRAGANA = {ord(letter): ord(letter) - 0x60 for letter in map(chr, range(0x30A1, 0x30F7))}
+# Shorter sentences sound alike in both languages: "모모!" and "モモ！", or "응" and "うん".
+TELLING_LETTERS = 5
+
+
+def is_japanese(text: str) -> bool:
+    return len(re.findall("[ぁ-ヿ一-鿿]", text)) > len(re.findall("[가-힣]", text))
+
+
+def spoken_language(guess: str, text: str, so_far: str) -> str:
+    """Correct the recognizer's guess ("ko", "ja" or another language) for a sentence in a conversation."""
+    letters = _letters(text)
+    if guess == "ko" or re.search("[가-힣]", letters) or re.fullmatch(f"(?:{NAME_IN_JAPANESE}や)+", letters):
+        return "ko"
+    if guess == "ja" and (len(letters) >= TELLING_LETTERS or letters.startswith("ねえ")):
+        return "ja"
+    return so_far
 
 
 def _letters(text: str) -> str:
-    return "".join(letter for letter in text if letter.isalnum())
+    letters = "".join(letter for letter in text.lower() if letter.isalnum()).translate(KATAKANA_TO_HIRAGANA)
+    # The recognizer may write the name as "peach", "peach too" or in English.
+    return re.sub("^((?:ねえ)*)(?:桃も?(?![がをの])|momo)", rf"\1{NAME_IN_JAPANESE}", letters)
 
 
-def is_call(text: str, name: str) -> bool:
+def is_call(text: str) -> bool:
     """True when the sentence starts with the name or ends by calling it."""
     letters = _letters(text)
-    at = letters.find(name)
-    return 0 <= at <= LETTERS_BEFORE_NAME or re.search(f"{name}[야아]?$", letters) is not None
+    return re.match(f"(?:.{{0,{BEFORE_NAME}}}|(?:ねえ)+){CALL}", letters) is not None or (
+        re.search(f"{CALL}$", letters) is not None
+    )
 
 
-def is_only_name(text: str, name: str) -> bool:
-    return re.fullmatch(f"({name}[야아]?)+", _letters(text)) is not None
+def is_only_name(text: str) -> bool:
+    return re.fullmatch(f"(?:{CALL}|ねえ(?={CALL}))+", _letters(text)) is not None

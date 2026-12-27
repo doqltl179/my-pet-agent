@@ -1,4 +1,4 @@
-"""Choose the pet's voice, or make a new one from a description."""
+"""Choose the language and the voice of the pet, or make a new voice from a description."""
 
 import tempfile
 from pathlib import Path
@@ -44,6 +44,14 @@ class SettingsWindow(QWidget):
         self._designer = Worker()
         self._designer.event.connect(self._on_designed)
 
+        self._language = QComboBox()
+        for key, name in settings.LANGUAGES.items():
+            self._language.addItem(name, key)
+        talk = QGroupBox("대화 언어")
+        form = QFormLayout(talk)
+        form.addRow("듣고 말하는 언어", self._language)
+        form.addRow(QLabel("창을 닫으면 바뀝니다."))
+
         self._voices = QComboBox()
         self._listen = QPushButton("들어보기")
         self._apply = QPushButton("이 목소리로 바꾸기")
@@ -82,10 +90,12 @@ class SettingsWindow(QWidget):
         form.addRow(self._loading)
 
         layout = QVBoxLayout(self)
+        layout.addWidget(talk)
         layout.addWidget(choose)
         layout.addWidget(create)
         layout.addWidget(QLabel("이 창이 열려 있는 동안 펫은 듣지 않습니다."))
 
+        self._language.activated.connect(lambda: settings.choose_language(self._language.currentData()))
         self._listen.clicked.connect(lambda: self._play(settings.voices()[self._voices.currentText()].wav))
         self._apply.clicked.connect(self._apply_choice)
         self._make.clicked.connect(self._start_making)
@@ -96,6 +106,7 @@ class SettingsWindow(QWidget):
         self._refresh()
 
     def showEvent(self, event) -> None:
+        self._language.setCurrentIndex(self._language.findData(settings.language()))
         self._voices.clear()
         self._voices.addItems(list(settings.voices()))
         self._voices.setCurrentText(settings.chosen_voice().name)

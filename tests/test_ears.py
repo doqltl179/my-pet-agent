@@ -20,7 +20,7 @@ def listening(monkeypatch):
 def test_a_lost_microphone_is_reported(listening):
     problems = []
     listening.failed.connect(problems.append)
-    listening._run(listening._stopped)
+    listening._run(listening._stopped, "auto")
     assert problems == ["마이크 소리가 끊겼습니다."]
 
 
@@ -29,5 +29,5 @@ def test_a_microphone_lost_after_turning_listening_off_is_not(listening):
     listening.failed.connect(problems.append)
     while_waiting = threading.Timer(0.05, listening.stop)
     listening.ready.connect(while_waiting.start)
-    listening._run(listening._stopped)
+    listening._run(listening._stopped, "auto")
     assert problems == []
