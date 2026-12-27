@@ -10,6 +10,7 @@ import threading
 import traceback
 
 from my_pet_agent import models
+from my_pet_agent.call import is_japanese
 
 STEPS_AT_ONCE = 4  # About a third of a second of speech; the first piece decides how fast an answer starts.
 # Each layer of the sound decoder looks back 72 steps. With too few steps the pieces crackle at the joins:
@@ -99,7 +100,10 @@ def _say(model, text: str, wav: str, wav_text: str):
 
     with torch.inference_mode():
         parts, talker, config, embeds, mask, trailing, padding, clip = model._prepare_generation(
-            text=text, language="Korean", ref_audio=wav, ref_text=wav_text
+            text=text,
+            language="Japanese" if is_japanese(text) else "Korean",
+            ref_audio=wav,
+            ref_text=wav_text,
         )
     steps = fast_generate_streaming(
         talker,

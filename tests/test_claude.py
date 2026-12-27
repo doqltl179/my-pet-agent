@@ -44,3 +44,7 @@ def test_nothing_is_sent_without_a_subscription(status, monkeypatch, tmp_path):
 def test_only_words_are_spoken():
     assert speakable("*반짝* 안녕! 😊 오늘은 **뭐** 할까?") == "안녕! 오늘은 뭐 할까?"
     assert speakable("그래~ 좋아…") == "그래~ 좋아…"
+    assert (
+        speakable("うん、「スターデューバレー」がおすすめだよ！🎮 どう？")
+        == "うん、「スターデューバレー」がおすすめだよ！ どう？"
+    )

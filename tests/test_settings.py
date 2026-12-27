@@ -34,6 +34,18 @@ def test_unusable_settings_mean_the_default(home, content):
     home.mkdir()
     (home / "settings.json").write_text(content, encoding="utf-8")
     assert settings.chosen_voice().name == "fluffy"
+    assert settings.language() == "auto"
+    settings.choose_language("ja")
+    assert settings.language() == "ja"
+
+
+def test_choices_do_not_overwrite_each_other(draft):
+    settings.save_voice("아기 곰", draft, "")
+    settings.choose_voice("아기 곰")
+    settings.choose_language("ko")
+    assert (settings.chosen_voice().name, settings.language()) == ("아기 곰", "ko")
+    settings.choose_voice("fluffy")
+    assert (settings.chosen_voice().name, settings.language()) == ("fluffy", "ko")
 
 
 @pytest.mark.parametrize("name", ["", "fluffy", "../밖", "a/b", "a\\b", "C:", ".숨김", "가" * 31])

@@ -1,4 +1,4 @@
-"""The chosen voice and the voices the user made, kept in the user's home folder."""
+"""The user's choices and the voices the user made, kept in the user's home folder."""
 
 import json
 import re
@@ -9,6 +9,7 @@ from pathlib import Path
 HOME = Path.home() / ".my-pet-agent"
 BUILT_IN = Path(__file__).parent / "voices"
 DEFAULT_VOICE = "fluffy"
+LANGUAGES = {"auto": "부르는 말에 맞추기", "ko": "한국어만", "ja": "일본어만"}
 
 # Every voice clip says this line. The voice model needs the clip together with its exact words.
 SAMPLE_LINE = "모모 왔어! 오늘 게임 진짜 오래 했네? 우리 잠깐만 쉬자, 응?"
@@ -33,16 +34,38 @@ def voices() -> dict[str, VoiceClip]:
 
 
 def chosen_voice() -> VoiceClip:
-    known = voices()
-    try:
-        return known[json.loads((HOME / "settings.json").read_text(encoding="utf-8"))["voice"]]
-    except (OSError, ValueError, KeyError, TypeError):
-        return known[DEFAULT_VOICE]
+    return _choice("voice", voices(), DEFAULT_VOICE)
 
 
 def choose_voice(name: str) -> None:
+    _choose("voice", name)
+
+
+def language() -> str:
+    """The language to talk in: "ko", "ja", or "auto" for the one the pet is called in."""
+    return _choice("language", {key: key for key in LANGUAGES}, "auto")
+
+
+def choose_language(key: str) -> None:
+    _choose("language", key)
+
+
+def _choices() -> dict:
+    try:
+        return dict(json.loads((HOME / "settings.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _choice(about: str, known: dict, default: str):
+    chosen = _choices().get(about)
+    return known[chosen if isinstance(chosen, str) and chosen in known else default]
+
+
+def _choose(about: str, chosen: str) -> None:
+    choices = json.dumps(_choices() | {about: chosen}, ensure_ascii=False)
     HOME.mkdir(parents=True, exist_ok=True)
-    (HOME / "settings.json").write_text(json.dumps({"voice": name}, ensure_ascii=False), encoding="utf-8")
+    (HOME / "settings.json").write_text(choices, encoding="utf-8")
 
 
 def save_voice(name: str, draft: Path, description: str) -> None:
