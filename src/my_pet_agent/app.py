@@ -23,7 +23,7 @@ LISTENING = {"auto": "한국어와 일본어로", "ko": "한국어로", "ja": "�
 LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
 SEARCH = {"ko": "찾아볼게!", "ja": "調べてみるね！"}  # Said at once, because a search takes a while.
 SEARCHING = {"ko": "찾아보는 중이야…", "ja": "調べてるよ…"}
-QUERY_LETTERS = 60
+SEARCH_FAILED = {"ko": "찾아보다가 문제가 생겼어.", "ja": "調べてる途中で問題が起きちゃった。"}
 MEMO = {"ko": "메모", "ja": "メモ"}
 MEMO_FAILED = {"ko": "메모를 저장하지 못했어.", "ja": "メモを保存できなかったよ。"}
 NOT_SAVED = {"ko": "저장 안 된 이유", "ja": "保存できなかった理由"}
@@ -60,6 +60,7 @@ class Pet(QObject):
         self._watching = False  # It may look at the screen. Only a request turns this on.
         self._searching = False  # Claude searches the web for the answer.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
+        self._read_until = 0.0  # When a screen reader is through with the search words.
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
         self._progress = GETTING_READY
@@ -315,8 +316,11 @@ class Pet(QObject):
             self._say(SEARCH[language])
         self._searching = True
         self._refresh()
-        shown = words if len(words) <= QUERY_LETTERS else words[:QUERY_LETTERS] + "…"
-        self.bubble.say(f"{SEARCHING[language]}\n{shown}", aloud=self._voice_ready)
+        shown = f"{SEARCHING[language]}\n{words}"
+        self.bubble.say(shown, aloud=self._voice_ready)
+        if self._voice_ready:  # The voice does not say what goes out to the web.
+            announce(self.bubble, words)
+        self._read_until = max(time.monotonic(), self._read_until) + reading_seconds(shown)
 
     def _on_answered(self, text: str) -> None:
         self._brain_problem = None
@@ -351,8 +355,12 @@ class Pet(QObject):
         shown = self._answer + self._memo
         reading = reading_seconds(shown)
         self.bubble.say(shown, reading + TALK_ON_MS / 1000)
-        # A screen reader says the text aloud, and the pet must not answer that.
-        self._listen_again.start(int(reading * 1000) if screen_reader_running() else ECHO_MS)
+        self._listen_after(reading)
+
+    def _listen_after(self, reading: float) -> None:
+        """Listen again, but not while a screen reader says the text aloud: the pet must not answer that."""
+        left = max(0, self._read_until - time.monotonic()) + reading
+        self._listen_again.start(max(int(left * 1000) if screen_reader_running() else 0, ECHO_MS))
 
     def _on_voice(self, name: str, value: object) -> None:
         if name == "ready":
@@ -376,8 +384,7 @@ class Pet(QObject):
                 self.bubble.say(shown, max(reading, TALK_ON_MS / 1000), aloud=True)
                 if self._memo:
                     announce(self.bubble, self._memo.strip())
-            wait = int(reading * 1000) if screen_reader_running() else 0
-            self._listen_again.start(max(wait, ECHO_MS))
+            self._listen_after(reading)
         elif name == "failed":
             self._voice_ready = False
             self._unsaid = 0
@@ -395,6 +402,9 @@ class Pet(QObject):
         self._on_brain_failed(reason)
 
     def _on_brain_failed(self, reason: str) -> None:
+        if self._searching and self._voice_ready:  # It promised aloud to look it up.
+            self._reply(SEARCH_FAILED[self.ears.language], f"\n\n{reason}")
+            return
         self._rest()
         self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 

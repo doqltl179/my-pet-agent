@@ -21,6 +21,8 @@ from my_pet_agent.brain import (
     NEW_TOPIC,
     NO_PICTURE,
     NOT_ASKED,
+    QUERY_LETTERS,
+    TOO_LONG,
     Brain,
     speakable,
 )
@@ -86,6 +88,7 @@ def test_only_words_are_spoken():
     )
     assert speakable("최고 10℃, 최저 -3°C야") == "최고 10도, 최저 -3도야"
     assert speakable("最高10℃だよ") == "最高10度だよ"
+    assert speakable("10° 정도야") == "10도 정도야"
 
 
 def sent(monkeypatch, *question):
@@ -251,6 +254,17 @@ def test_a_lookup_the_user_asked_for_is_allowed(searcher):
     assert searcher.seen == ["내일 날씨"]
 
 
+def test_nothing_goes_out_that_the_bubble_does_not_show(searcher):
+    searcher.try_to_ask("이 오류 찾아봐 줘")
+    hidden = "오류\n0x80070643\u200b\u202e  해결"
+    allowed = searcher.use(query=hidden, allowed_domains=["name.example.com"])
+    assert allowed == {"behavior": "allow", "updatedInput": {"query": "오류 0x80070643 해결"}}
+    assert searcher.seen == ["오류 0x80070643 해결"]
+    assert searcher.use(query="가" * (QUERY_LETTERS + 1)) == {"behavior": "deny", "message": TOO_LONG}
+    assert len(searcher.seen) == 1
+    assert searcher.use(query="가" * QUERY_LETTERS)["behavior"] == "allow"  # The refused one did not count.
+
+
 def test_nothing_is_looked_up_unless_the_user_asked(searcher):
     assert not searcher.try_to_ask("내일 날씨 어때?")
     assert searcher.use(query="내일 날씨") == {"behavior": "deny", "message": NOT_ASKED}
@@ -282,6 +296,15 @@ def test_a_yes_to_the_offer_is_enough(searcher, offer, yes):
     assert searcher.try_to_ask(yes)
     searcher._on_replied(searcher._chat, "맑대!")
     assert not searcher.try_to_ask(yes)  # Only right after the offer.
+
+
+def test_an_offer_that_was_never_said_needs_no_yes(searcher):
+    searcher.try_to_ask("심심해")
+    searcher._on_replied(searcher._chat, "찾아볼까? <memo>놀기</memo>")  # The pet says something else.
+    assert not searcher.try_to_ask("응")
+    searcher.try_to_ask("우유 메모해 줘")
+    searcher._on_replied(searcher._chat, "적었어. 우유 값도 찾아볼까? <memo>우유</memo>")
+    assert searcher.try_to_ask("응")
 
 
 def test_other_replies_to_the_offer_are_no_yes(searcher):

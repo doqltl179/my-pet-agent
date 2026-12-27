@@ -13,6 +13,7 @@ from my_pet_agent.call import is_japanese
 ANSWER_TIMEOUT_MS = 30_000
 LOOKUP_TIMEOUT_MS = 60_000  # A search takes 5 to 10 seconds, and reading what it found 4 more.
 LOOKUPS = 2  # Searches for one question. More would take too long to wait for.
+QUERY_LETTERS = 80  # Longer search words do not go out, so the bubble always shows all of them.
 # Said with every question: a Korean screen made it answer a Japanese question in Korean.
 ANSWER_IN = {"ko": "한국어로 답하기", "ja": "日本語で答える"}
 NO_PICTURE = "지금은 화면을 못 봐"  # Worded so that it sounds right even when the pet repeats it.
@@ -28,6 +29,7 @@ NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words w
 LOOKUP_WANTED = "조사 부탁"
 NOT_ASKED = "사용자가 찾아봐 달라고 하지 않았어. 아는 만큼만 말하고 '찾아볼까?'라고 물어봐."
 ENOUGH = "이미 충분히 찾아봤어. 지금까지 찾은 것으로 답해."
+TOO_LONG = f"검색어가 너무 길어. 꼭 필요한 낱말만 골라 {QUERY_LETTERS}글자 안으로 다시 찾아봐."
 CUT_OFF = "Claude와 연결이 끊겼어. 다시 불러 줄래?"
 
 PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "モモ"야.
@@ -196,17 +198,20 @@ class Brain(QObject):
         if chat is not self._chat or about.get("subtype") != "can_use_tool":
             return
         asked = about.get("input") or {}
+        letters = "".join(letter if letter.isprintable() else " " for letter in str(asked.get("query") or ""))
+        words = " ".join(letters.split())  # Exactly what the bubble shows, without anything invisible.
         wanted = self._question is not None and self._lookup_wanted and about.get("tool_name") == "WebSearch"
-        if wanted and self._lookups < LOOKUPS:
+        if wanted and self._lookups < LOOKUPS and len(words) <= QUERY_LETTERS:
             if not self._lookups:
                 self._too_long.start(LOOKUP_TIMEOUT_MS)
             self._lookups += 1
-            self.searching.emit(str(asked.get("query") or ""))
+            self.searching.emit(words)
             # The other mode is thorough, but several times slower.
             quick = {"mode": "standard"} if "mode" in asked else {}
-            answer = {"behavior": "allow", "updatedInput": {**asked, **quick}}
+            answer = {"behavior": "allow", "updatedInput": {"query": words, **quick}}
         else:
-            answer = {"behavior": "deny", "message": ENOUGH if wanted else NOT_ASKED}
+            why = NOT_ASKED if not wanted else ENOUGH if self._lookups == LOOKUPS else TOO_LONG
+            answer = {"behavior": "deny", "message": why}
         response = {"subtype": "success", "request_id": request, "response": answer}
         self._tell(_line({"type": "control_response", "response": response}))
 
@@ -222,7 +227,8 @@ class Brain(QObject):
         # The words for the memo can follow: "메모해 줘", "뭐라고 적을까?", "우유 사기". But only once,
         # and never because of what Claude says, since text on the screen can influence that.
         self._memo_wanted = not memo and memos.asked_for(question)
-        self._lookup_offered = lookup.offered(answer)
+        # The pet does not say the answer when it refuses the memo in it.
+        self._lookup_offered = (memo is None or bool(memo and wanted)) and lookup.offered(answer)
         if memo and wanted:
             self.noted.emit(answer or MEMO_DONE[language], memo)
         elif memo is not None:  # "적어 뒀어" would not be true.
@@ -274,6 +280,6 @@ def _line(message: dict) -> str:
 def speakable(text: str) -> str:
     """Remove what cannot be read aloud: acted-out *gestures*, emoji and markup."""
     text = re.sub(r"\*[^*\n]+\*", " ", text.replace("**", ""))
-    text = re.sub("℃|° ?C?", "度" if is_japanese(text) else "도", text)
+    text = re.sub("℃|°(?: ?C)?", "度" if is_japanese(text) else "도", text)
     text = re.sub(r"[^\w\s.,!?~…'\"%:()·、。！？「」〜-]", " ", text)
     return re.sub(r"\s+", " ", text).strip()

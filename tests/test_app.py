@@ -657,11 +657,39 @@ def test_a_search_without_a_voice_is_only_shown(pet, monkeypatch):
     pet.voice.event.emit("failed", "")
     said.clear()
     pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
-    pet.brain.searching.emit("가" * 100)
+    pet.brain.searching.emit("가" * 80)
     assert pet.voice.said == []
-    assert said == [f"{app.SEARCHING['ko']}\n{'가' * app.QUERY_LETTERS}…"]
+    assert said == [f"{app.SEARCHING['ko']}\n{'가' * 80}"]
     pet.brain.answered.emit("찾았어!")
     assert pet.bubble.text == "찾았어!"
+
+
+def test_a_screen_reader_hears_what_goes_out_to_the_web(pet, monkeypatch):
+    told = []
+    monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("가" * 80)
+    pet.brain.searching.emit("나" * 80)
+    assert told == ["가" * 80, "나" * 80]
+    pet.brain.answered.emit("찾았어!")
+    pet.voice.event.emit("finished", None)
+    pet.voice.event.emit("finished", None)
+    assert pet._listen_again.interval() > 20_000  # It still reads, and the pet must not answer that.
+
+
+def test_a_search_that_fails_is_told_aloud(pet):
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("이거")
+    pet.brain.failed.emit("대답이 너무 오래 걸려.")
+    assert pet.voice.said == [app.SEARCH["ko"], app.SEARCH_FAILED["ko"]]
+    pet.voice.event.emit("finished", None)
+    assert pet.ears.covered  # "찾아볼게!" ended, and the bad news comes next.
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == f"{app.SEARCH_FAILED['ko']}\n\n대답이 너무 오래 걸려."
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "open"
 
 
 def test_a_voice_that_fails_during_a_search_does_not_block_the_next_answer(pet):
@@ -675,6 +703,7 @@ def test_a_voice_that_fails_during_a_search_does_not_block_the_next_answer(pet):
 
 
 def test_a_search_that_fails_ends_the_sign(pet):
+    pet.voice.event.emit("failed", "")
     pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
     pet.brain.searching.emit("이거")
     pet.brain.failed.emit("대답이 너무 오래 걸려.")
