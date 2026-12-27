@@ -342,3 +342,26 @@ def test_a_later_download_leaves_the_bubble_when_nothing_arrives(pet):
     pet.bubble.hide()
     pet.voice.event.emit("loading", (1e9, 2e9))
     assert 0 < pet.bubble._hide.remainingTime() <= app.LOADING_PAUSE_SECONDS * 1000
+
+
+def test_downloading_stays_quiet_after_listening_is_turned_off(new_pet):
+    new_pet.voice.event.emit("loading", (1.0, 4.0))
+    new_pet._listening.trigger()
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (2.0, 4.0))
+    assert not new_pet.bubble.isVisible()
+    new_pet._listening.trigger()
+    new_pet.bubble.hide()
+    new_pet.voice.event.emit("loading", (3.0, 4.0))
+    assert "75%" in new_pet.bubble.text
+
+
+def test_the_pet_does_not_ask_to_be_called_while_it_is_not_listening(new_pet):
+    new_pet._listening.trigger()
+    new_pet.voice.event.emit("ready", None)
+    assert "준비됐어" not in new_pet.bubble.text
+    new_pet._listening.trigger()
+    new_pet.ears.ready.emit()
+    assert not new_pet.ears.covered
+    new_pet.ears.heard.emit("모모야, 뭐 해?")
+    assert new_pet.brain.asked == ["모모야, 뭐 해?"]
