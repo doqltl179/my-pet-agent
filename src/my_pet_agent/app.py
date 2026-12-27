@@ -209,7 +209,8 @@ class Pet(QObject):
         elif name == "level":
             self.window.set_mouth(value)
         elif name == "finished" and self.state == "talking":
-            self.bubble.say(self._answer, TALK_ON_MS / 1000, aloud=True)
+            if self.bubble.text == self._answer:
+                self.bubble.say(self._answer, TALK_ON_MS / 1000, aloud=True)
             self._listen_again.start(ECHO_MS)
         elif name == "failed":
             self._voice_ready = False

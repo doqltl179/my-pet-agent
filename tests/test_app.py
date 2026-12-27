@@ -218,6 +218,15 @@ def test_opening_the_settings_ends_the_conversation(pet):
     pet.settings.close()
 
 
+def test_an_answer_does_not_hide_a_microphone_problem(pet):
+    pet.ears.heard.emit("모모야 뭐 해?")
+    pet.brain.answered.emit("너 기다렸지!")
+    pet.voice.event.emit("started", None)
+    pet.ears.failed.emit("마이크 소리가 끊겼습니다.")
+    pet.voice.event.emit("finished", None)
+    assert "마이크" in pet.bubble.text
+
+
 def test_getting_ready_does_not_interrupt_a_conversation(pet):
     pet._greeted = False
     pet.ears.heard.emit("모모야 뭐 해?")
