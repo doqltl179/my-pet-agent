@@ -27,7 +27,7 @@ ENOUGH = "이미 충분히 찾아봤어. 지금까지 찾은 것으로 답해."
 TOO_LONG = f"검색어가 너무 길어. 꼭 필요한 낱말만 골라 {QUERY_LETTERS}글자 안으로 다시 찾아봐."
 CUT_OFF = "Claude와 연결이 끊겼어. 다시 말해 줄래?"
 
-PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "モモ"야.
+PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "{japanese}"야.
 
 - 네 답은 그대로 목소리로 읽히고 말풍선에 뜬다. 반말로, 다정하게, 한두 문장으로 짧게 말해.
 - 방금 들은 말이 한국어면 한국어로만, 일본어면 일본어로만 답해. 앞에서 다른 언어로 이야기했어도 그래.
@@ -99,9 +99,9 @@ class Brain(QObject):
     _asks = Signal(object, str, object)
     _broke = Signal(object, str)
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, names: dict[str, str]) -> None:
         super().__init__()
-        self._prompt = PROMPT.format(name=name, no_picture=NO_PICTURE, new_topic=NEW_TOPIC)
+        self.rename(names)
         self._chat = None  # Marks the current conversation; events of earlier ones are ignored.
         self._process = None
         self._question: Question | None = None
@@ -115,6 +115,12 @@ class Brain(QObject):
         self._replied.connect(self._on_replied)
         self._asks.connect(self._on_asks)
         self._broke.connect(self._on_broke)
+
+    def rename(self, names: dict[str, str]) -> None:
+        """Call the pet this in the next conversation."""
+        self._prompt = PROMPT.format(
+            name=names["ko"], japanese=names["ja"], no_picture=NO_PICTURE, new_topic=NEW_TOPIC
+        )
 
     def start(self) -> None:
         """Open a new conversation ahead of time, so that the first answer is quick too."""

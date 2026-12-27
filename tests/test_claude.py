@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from my_pet_agent import brain as brain_module
-from my_pet_agent import claude_code
+from my_pet_agent import claude_code, settings
 from my_pet_agent.brain import (
     ENOUGH,
     LOOKUPS,
@@ -91,7 +91,7 @@ def test_only_words_are_spoken():
 
 
 def sent(monkeypatch, *question):
-    brain = Brain("모모")
+    brain = Brain(settings.NAMES)
     brain._chat, brain._process = object(), SimpleNamespace(stdin=io.StringIO())
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain.ask(Question(*question))
@@ -123,7 +123,7 @@ def test_a_picture_goes_only_with_its_own_question(picture, monkeypatch):
 
 
 def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
-    brain = Brain("모모")
+    brain = Brain(settings.NAMES)
     brain._chat, process = object(), SimpleNamespace(stdin=io.StringIO())
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain.ask(Question("화면 봐 줘", "ko", "cGljdHVyZQ==", True))  # Claude Code is still starting.
@@ -138,7 +138,7 @@ def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
 def talk(monkeypatch):
     """Ask, answer as Claude would, and return what came of the answer: words and memo, or "look"."""
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
-    brain, came = Brain("모모"), []
+    brain, came = Brain(settings.NAMES), []
     brain._chat = object()
     brain.answered.connect(lambda text: came.append((text, None)))
     brain.noted.connect(lambda text, memo: came.append((text, memo)))
@@ -221,7 +221,7 @@ def test_closing_does_not_wait_for_a_picture_nobody_reads():
 def searcher(monkeypatch):
     """Ask a question, let Claude try to use a tool, and return what the pet tells Claude Code."""
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
-    brain = Brain("모모")
+    brain = Brain(settings.NAMES)
     brain._chat, brain.seen = object(), []
     brain.searching.connect(brain.seen.append)
 
@@ -327,9 +327,25 @@ def test_the_pet_hears_that_claude_wants_to_search(monkeypatch):
     process = SimpleNamespace(stdin=io.StringIO(), stdout=lines, kill=lambda: None)
     monkeypatch.setattr(claude_code, "open_chat", lambda prompt: process)
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
-    brain, seen = Brain("모모"), []
+    brain, seen = Brain(settings.NAMES), []
     brain._question = Question("내일 비 와?", "ko")
     brain.searching.connect(seen.append)
     brain._chat = object()
     brain._talk(brain._chat)
     assert seen == ["날씨"]
+
+
+def test_claude_learns_both_names(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(
+        claude_code, "open_chat", lambda prompt: prompts.append(prompt) or SimpleNamespace(stdout=[])
+    )
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain = Brain(settings.NAMES)
+    brain.start()
+    brain.rename({"ko": "초코", "ja": "チョコ"})
+    brain._process = None
+    brain.start()
+    assert "모모" in prompts[0] and "モモ" in prompts[0]
+    assert "초코" in prompts[1] and "チョコ" in prompts[1]
+    assert "모모" not in prompts[1] and "モモ" not in prompts[1]

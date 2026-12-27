@@ -96,8 +96,7 @@ class PetWindow(DesktopWindow):
 
     def __init__(self, name: str) -> None:
         super().__init__(ON_TOP)
-        self.setWindowTitle(name)
-        self.setAccessibleName(name)
+        self.rename(name)
         self.setFixedSize(190, 194)
         self._mood = "sleeping"
         self._mood_began = time.monotonic()
@@ -109,6 +108,10 @@ class PetWindow(DesktopWindow):
         self._clock = QTimer(self, interval=CALM_MS)
         self._clock.timeout.connect(self._tick)
         self._clock.start()
+
+    def rename(self, name: str) -> None:
+        self.setWindowTitle(name)
+        self.setAccessibleName(name)
 
     def set_mood(self, mood: str) -> None:
         """One of MOOD_NAMES."""

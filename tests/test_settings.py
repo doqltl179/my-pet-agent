@@ -53,3 +53,43 @@ def test_unusable_names_are_refused(draft, home, name):
     with pytest.raises(ValueError):
         settings.save_voice(name, draft, "")
     assert not (home / "voices").exists()
+
+
+def test_names_can_be_chosen():
+    assert settings.names() == {"ko": "모모", "ja": "モモ"}
+    settings.choose_name("ko", "구름이")
+    assert settings.names() == {"ko": "구름이", "ja": "モモ"}
+    settings.choose_name("ja", "さくら")
+    assert settings.names() == {"ko": "구름이", "ja": "さくら"}
+    assert settings.chosen_voice().name == "fluffy"
+
+
+@pytest.mark.parametrize(("written", "kept"), [("ココちゃん", "ココ"), ("花ちゃん", "花ちゃん")])
+def test_chan_is_not_a_part_of_the_name(written, kept):
+    settings.choose_name("ja", written)
+    assert settings.names()["ja"] == kept
+
+
+@pytest.mark.parametrize(
+    ("key", "name"),
+    [
+        ("ko", "초"),
+        ("ko", ""),
+        ("ko", "momo"),
+        ("ko", "초 코"),
+        ("ko", "ㅋㅋ"),
+        ("ko", "가" * 7),
+        ("ko", "초코\n"),
+    ]
+    + [("ja", "モ"), ("ja", "초코"), ("ja", "モ" * 9), ("ja", "ーー"), ("ja", "・・")],
+)
+def test_names_that_could_not_be_heard_are_refused(key, name):
+    with pytest.raises(ValueError, match="글자로 적어 주세요"):
+        settings.choose_name(key, name)
+    assert settings.names() == settings.NAMES
+
+
+def test_unusable_stored_names_mean_the_default(home):
+    home.mkdir()
+    (home / "settings.json").write_text('{"name_ko": ".*", "name_ja": 3}', encoding="utf-8")
+    assert settings.names() == settings.NAMES

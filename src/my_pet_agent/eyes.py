@@ -11,7 +11,7 @@ from ctypes import wintypes
 from PySide6.QtCore import QBuffer, Qt
 from PySide6.QtGui import QGuiApplication, QPixmap, QScreen
 
-from my_pet_agent.call import KUDASAI, PLEASE, plain_letters
+from my_pet_agent.call import KUDASAI, PLEASE, after_the_call, plain_letters
 
 LONGEST_SIDE = 1568  # Pixels. Claude reads normal text at this size, and a larger picture makes it slower.
 NEAREST_MONITOR = 2
@@ -28,7 +28,7 @@ _KOREAN = (
     f"(?:봐(?:{PLEASE}|봐(?!도|서|야)|이거|이게)|(?:읽어|확인해)(?:{PLEASE}|봐$|$)"
     f"|보(?:고|면서)(?!있).{{0,15}}{_TELL})"
     f"|{SCREEN}에?(?:지금)?뭐가?보(?:여(?:요?$|.{{0,6}}{_TELL})|이니|(?:이는|인)지.{{0,6}}{_TELL})"
-    f"|^(?:.{{0,2}}모모야?)?(?:내|이|지금|이제|그럼|자)*{SCREEN}(?:을|좀|한번)*봐$"
+    f"|^(?:내|이|지금|이제|그럼|자)*{SCREEN}(?:을|좀|한번)*봐$"
 )
 _OSHIETE = (
     f"(?:教えて|言って|説明して|翻訳して|訳して|答えて|読んで|選んで|探して|手伝って|確認して){KUDASAI}"
@@ -67,7 +67,7 @@ def asks_to_stop(text: str) -> bool:
 
 
 def asks_to_look(text: str) -> bool:
-    sentences = map(plain_letters, re.split("[.!?。！？]", text))
+    sentences = map(after_the_call, re.split("[.!?。！？]", text))
     return any(map(LOOK.search, sentences)) and not asks_to_stop(text)
 
 

@@ -1,7 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from my_pet_agent import settings
+from my_pet_agent import settings, settings_window
 from my_pet_agent.settings_window import SettingsWindow
 
 
@@ -62,3 +64,53 @@ def test_the_window_fits_on_the_screen_with_large_text(window):
         assert not window._status.visibleRegion().isEmpty()
     finally:
         QApplication.setFont(usual)
+
+
+def write(field, text):
+    field.setText(text)
+    field.textEdited.emit(text)
+
+
+def test_names_are_kept_when_the_window_closes(window):
+    window.show()
+    assert [field.text() for field in window._names.values()] == ["모모", "モモ"]
+    write(window._names["ko"], " 초코 ")
+    write(window._names["ja"], "チョコ")
+    assert settings.names() == settings.NAMES
+    window.close()
+    assert settings.names() == {"ko": "초코", "ja": "チョコ"}
+
+
+def test_the_letter_in_the_making_belongs_to_the_name(window, monkeypatch):
+    window.show()
+    field = window._names["ko"]
+    write(field, "구름")
+    keyboard = SimpleNamespace(commit=lambda: field.setText("구름이"))
+    monkeypatch.setattr(settings_window.QGuiApplication, "inputMethod", lambda: keyboard)
+    window.close()
+    assert settings.names()["ko"] == "구름이"
+
+
+def test_a_name_that_cannot_be_heard_is_explained_and_not_kept(window, monkeypatch):
+    told, closed = [], []
+    monkeypatch.setattr(settings_window, "announce", lambda widget, text: told.append(text))
+    window.closed.connect(closed.append)
+    window.show()
+    write(window._names["ko"], "초")
+    write(window._names["ja"], "チョコ")
+    assert window._about_names.text() == settings_window.ABOUT_NAMES  # "초코" may be in the making.
+    assert told == []
+    window._names["ko"].editingFinished.emit()
+    problem = "한국어 이름은 한글 2~6글자로 적어 주세요. 그 전까지는 그대로 '모모'입니다."
+    assert told == [window._about_names.text()] == [f"이름을 바꾸지 못했습니다. {problem}"]
+    assert window._names["ko"].accessibleDescription() == problem
+    assert window._names["ja"].accessibleDescription() == settings_window.ABOUT_NAMES
+    write(window._names["ko"], "초ㅋ")
+    assert window._about_names.text() == settings_window.ABOUT_NAMES
+    window.close()
+    assert closed == [{"ko": problem}]
+    assert settings.names() == {"ko": "모모", "ja": "チョコ"}
+    window.show()
+    assert window._names["ko"].text() == "모모"
+    assert window._about_names.text() == settings_window.ABOUT_NAMES
+    window.close()

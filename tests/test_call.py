@@ -1,6 +1,6 @@
 import pytest
 
-from my_pet_agent.call import is_call, is_japanese, is_only_name, spoken_language
+from my_pet_agent.call import after_the_call, answer_to, is_call, is_japanese, is_only_name, spoken_language
 
 
 @pytest.mark.parametrize(
@@ -89,3 +89,48 @@ def test_the_language_of_an_answer():
     assert is_japanese("今日は日曜日だよ。")
     assert not is_japanese("오늘은 일요일이야.")
     assert not is_japanese("일본어로 안녕은 こんにちは라고 해.")
+
+
+def test_another_name():
+    answer_to({"ko": "초코", "ja": "チョコ"})
+    for text in (
+        "초코",
+        "초코 뭐 해?",
+        "초코야, 뭐 해?",
+        "잘 자 초코",
+        "チョコ、今日は何曜日？",
+        "ねえちょこちゃん。",
+    ):
+        assert is_call(text), text
+    for text in ("모모야, 뭐 해?", "モモ、今日は何曜日？", "momo", "어제 산 초코 우유 어디 뒀지?"):
+        assert not is_call(text), text
+    assert is_only_name("초코야!") and is_only_name("チョコちゃん")
+    assert spoken_language("ja", "ちょこや。", "ja") == "ko"
+
+
+def test_a_name_that_ends_in_a_consonant():
+    answer_to({"ko": "달콩", "ja": "さくら"})
+    assert is_only_name("달콩아!")
+    assert is_call("サクラ、おはよう。")
+
+
+def test_peach_is_only_a_call_when_the_name_sounds_like_it():
+    assert is_call("桃、おはよう。")
+    answer_to({"ko": "모모", "ja": "さくら"})
+    assert not is_call("桃、おはよう。")
+    answer_to({"ko": "모모", "ja": "桃子"})
+    for text in ("桃子、おはよう。", "おはよう、桃子。", "あの桃子ちゃん、見て。"):
+        assert is_call(text), text
+
+
+@pytest.mark.parametrize(
+    ("text", "rest"),
+    [
+        ("모모 화면 봐", "화면봐"),
+        ("야 모모야, 화면 봐", "화면봐"),
+        ("モモちゃん、見て", "見て"),
+        ("화면 봐", "화면봐"),
+    ],
+)
+def test_the_rest_of_a_sentence_after_the_call(text, rest):
+    assert after_the_call(text) == rest

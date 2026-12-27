@@ -9,6 +9,10 @@ from pathlib import Path
 HOME = Path.home() / ".my-pet-agent"
 BUILT_IN = Path(__file__).parent / "voices"
 DEFAULT_VOICE = "fluffy"
+NAMES = {"ko": "모모", "ja": "モモ"}
+# One letter would come up all the time, and the recognizers never write other kinds of letters.
+NAME_LETTERS = {"ko": "[가-힣]{2,6}", "ja": "[ぁ-ゖァ-ヶ一-鿿][ぁ-ゖァ-ヶー一-鿿々]{1,7}"}
+NAME_RULES = {"ko": "한국어 이름은 한글 2~6글자", "ja": "일본어 이름은 가나나 한자 2~8글자"}
 LANGUAGES = {"auto": "부르는 말에 맞추기", "ko": "한국어만", "ja": "일본어만"}
 
 # Every voice clip says this line. The voice model needs the clip together with its exact words.
@@ -48,6 +52,25 @@ def language() -> str:
 
 def choose_language(key: str) -> None:
     _choose("language", key)
+
+
+def names() -> dict[str, str]:
+    """What the pet is called in each language."""
+    chosen = {key: _choices().get(f"name_{key}") for key in NAMES}
+    return {key: chosen[key] if _is_name(key, chosen[key]) else name for key, name in NAMES.items()}
+
+
+def choose_name(key: str, name: str) -> None:
+    """Raises ValueError with a message for the user when the pet could not be called by this name."""
+    if key == "ja":  # A way to call it, not a part of its name.
+        name = re.sub("(?<=..)ちゃん$", "", name)
+    if not _is_name(key, name):
+        raise ValueError(f"{NAME_RULES[key]}로 적어 주세요. 그 전까지는 그대로 '{names()[key]}'입니다.")
+    _choose(f"name_{key}", name)
+
+
+def _is_name(key: str, name: object) -> bool:
+    return isinstance(name, str) and re.fullmatch(NAME_LETTERS[key], name) is not None
 
 
 def _choices() -> dict:

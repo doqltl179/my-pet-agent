@@ -5,22 +5,25 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import app, pet_window, settings
+from my_pet_agent.call import is_call
 
 
 class FakeEars(QObject):
     ready, speaking, quiet, heard, failed = Signal(), Signal(), Signal(), Signal(str, str), Signal(str)
     loading = Signal(float, float)
 
-    def __init__(self, name):
+    def __init__(self):
         super().__init__()
         self.covered = False
         self.on = False
         self.language = "ko"
         self.started = []
+        self.names = []
 
-    def start(self, language):
+    def start(self, language, name):
         self.on = True
         self.started.append(language)
+        self.names.append(name)
 
     def stop(self):
         self.on = False
@@ -36,8 +39,10 @@ class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
     noted, searching, wants_to_look = Signal(str, str), Signal(str), Signal()
 
-    def __init__(self, name):
+    def __init__(self, names):
         super().__init__()
+        self.names = names
+        self.started = 0
         self.asked = []
         self.languages = []
         self.pictures = []
@@ -46,8 +51,11 @@ class FakeBrain(QObject):
         self.shown = []
         self.forgotten = 0
 
+    def rename(self, names):
+        self.names = names
+
     def start(self):
-        pass
+        self.started += 1
 
     def close(self):
         pass
@@ -480,10 +488,10 @@ def test_overheard_japanese_does_not_change_the_language(pet):
 
 
 def test_another_language_in_the_settings_restarts_the_ears(pet):
-    pet._on_settings_closed()
+    pet._on_settings_closed({})
     assert pet.ears.started == ["auto"]
     settings.choose_language("ja")
-    pet._on_settings_closed()
+    pet._on_settings_closed({})
     assert pet.ears.started == ["auto", "ja"]
 
 
@@ -532,7 +540,7 @@ def test_the_pet_does_not_ask_to_be_called_while_it_is_not_listening(new_pet):
 def test_the_pet_tells_when_it_listens_in_the_new_language(pet):
     pet.bubble.hide()
     settings.choose_language("ja")
-    pet._on_settings_closed()
+    pet._on_settings_closed({})
     pet._refresh()
     assert pet.bubble.text == app.GETTING_READY
     assert pet.window.accessibleDescription() == pet_window.MOOD_NAMES["sleeping"]
@@ -544,7 +552,7 @@ def test_the_pet_tells_when_it_listens_in_the_new_language(pet):
 def test_the_new_language_is_told_right_after_the_voice_is_back(pet):
     pet.bubble.hide()
     settings.choose_language("ja")
-    pet._on_settings_closed()
+    pet._on_settings_closed({})
     pet.voice.event.emit("ready", None)
     assert pet.bubble.text == app.VOICE_IS_BACK
     pet.ears.ready.emit()
@@ -554,7 +562,7 @@ def test_the_new_language_is_told_right_after_the_voice_is_back(pet):
 def test_the_new_language_is_told_after_the_settings_are_closed_again(pet, monkeypatch):
     pet.bubble.hide()
     settings.choose_language("ja")
-    pet._on_settings_closed()
+    pet._on_settings_closed({})
     monkeypatch.setattr(pet.settings, "isVisible", lambda: True)
     pet.ears.ready.emit()
     assert pet.bubble.text == app.GETTING_READY
@@ -589,7 +597,7 @@ def test_a_new_language_does_not_hide_an_answer(pet):
     pet.ears.heard.emit("모모야, 뭐 해?", "ko")
     pet.brain.answered.emit("그냥 있어.")
     settings.choose_language("ja")
-    pet._on_settings_closed()
+    pet._on_settings_closed({})
     pet.ears.ready.emit()
     assert pet.bubble.text == "그냥 있어."
 
@@ -975,3 +983,103 @@ def test_a_picture_that_waits_is_dropped_when_looking_ends(pet, screen):
     pet._stop_looking.trigger()
     assert pet.brain.forgotten == dropped + 1
     assert pet.bubble.text == "…"
+
+
+def test_a_new_name_from_the_settings(pet):
+    settings.choose_name("ko", "초코")
+    settings.choose_name("ja", "チョコ")
+    pet._on_settings_closed({})
+    assert pet.ears.names == ["모모", "초코"]
+    assert pet.window.windowTitle() == pet.window.accessibleName() == pet.tray.toolTip() == "초코"
+    assert (pet.brain.names["ko"], pet.brain.started) == ("초코", 2)
+    pet.ears.ready.emit()
+    pet._on_settings_gone()
+    assert "'초코' 하고 불러 줘" in pet.bubble.text
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    assert pet.brain.asked == []
+    pet.ears.heard.emit("초코, 뭐 해?", "ko")
+    assert pet.brain.asked == ["초코, 뭐 해?"]
+
+
+def test_how_to_call_it_in_japanese(pet):
+    settings.choose_name("ja", "チョコ")
+    settings.choose_language("ja")
+    pet._on_settings_closed({})
+    pet.ears.language = "ja"
+    pet.ears.ready.emit()
+    pet._on_settings_gone()
+    assert "'チョコちゃん' 하고 불러 줘" in pet.bubble.text
+
+
+def test_a_name_that_was_not_kept_is_told_after_the_window_is_gone(pet):
+    pet._open_settings()
+    pet.settings._names["ko"].setText("초")
+    pet.settings._names["ja"].setText("チョコ")
+    pet.settings.close()
+    pet.ears.ready.emit()
+    pet._on_settings_gone()
+    assert "이름을 바꾸지 못했어. 한국어 이름은 한글 2~6글자" in pet.bubble.text
+    assert pet.ears.names == ["모모", "모모"]  # The other name is new.
+    assert is_call("チョコ、おはよう。")
+
+
+def test_a_name_that_was_not_kept_does_not_cover_an_answer(pet, monkeypatch):
+    told = []
+    monkeypatch.setattr(pet.tray, "showMessage", lambda title, text: told.append(text))
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    pet.brain.answered.emit("응, 봤어.")
+    pet.voice.event.emit("started", None)
+    pet._on_settings_closed({"ko": "한국어 이름은 한글 2~6글자로 적어 주세요."})
+    assert pet.bubble.text == "응, 봤어."
+    assert told == ["이름을 바꾸지 못했어. 한국어 이름은 한글 2~6글자로 적어 주세요."]
+
+
+def test_the_same_names_change_nothing(pet):
+    pet._open_settings()
+    pet.settings.close()
+    assert (pet.ears.names, pet.brain.started) == (["모모"], 1)
+
+
+def test_a_new_name_does_not_lose_an_answer(pet):
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    settings.choose_name("ko", "초코")
+    pet._on_settings_closed({})
+    assert (pet.brain.names["ko"], pet.brain.started) == ("초코", 1)
+    answer(pet)
+    assert pet.voice.said
+    assert pet.brain.started == 2  # Only a new conversation knows the new name.
+    pet.ears.heard.emit("초코, 네 이름이 뭐야?", "ko")
+    answer(pet)
+    assert pet.brain.started == 2
+
+
+def test_a_new_name_is_not_applied_twice_after_a_sign_in_problem(pet):
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    settings.choose_name("ko", "초코")
+    pet._on_settings_closed({})
+    pet.brain.locked_out.emit("로그인되어 있지 않아.")
+    pet.ears.heard.emit("초코, 뭐 해?", "ko")
+    answer(pet)
+    assert pet.brain.started == 1  # The answer is already from a conversation with the new name.
+
+
+def test_the_way_to_call_has_one_chan(new_pet):
+    new_pet._names["ja"] = "桜ちゃん"
+    new_pet.ears.language = "ja"
+    assert new_pet._how_to_call() == "桜ちゃん"
+
+
+def test_the_new_name_also_works_while_not_listening(pet):
+    pet._listening.trigger()
+    settings.choose_name("ko", "초코")
+    pet._on_settings_closed({})
+    assert pet.ears.names == ["모모"]
+    pet._listening.trigger()
+    assert pet.ears.names == ["모모", "초코"]
+
+
+def test_a_stored_name_is_used_from_the_start(new_pet):
+    settings.choose_name("ko", "초코")
+    pet = app.Pet()
+    assert pet.window.windowTitle() == pet.brain.names["ko"] == "초코"
+    assert is_call("초코, 뭐 해?")

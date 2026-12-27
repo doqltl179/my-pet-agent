@@ -89,7 +89,8 @@ def _korean(name: str, progress: models.Progress) -> sherpa_onnx.OfflineRecogniz
     HOME.mkdir(parents=True, exist_ok=True)
     pieces.write_text("".join(f"{line.rsplit(' ', 1)[0]}\t-1\n" for line in lines), encoding="utf-8")
     names = HOME / "names.txt"
-    names.write_text(f"{name}야\n{name}\n", encoding="utf-8")
+    ends_in_consonant = (ord(name[-1]) - ord("가")) % 28 > 0
+    names.write_text(f"{name}{'아' if ends_in_consonant else '야'}\n{name}\n", encoding="utf-8")
     return sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=encoder,
         decoder=decoder,
@@ -129,19 +130,18 @@ class Ears(QObject):
     heard = Signal(str, str)  # A sentence and its language.
     failed = Signal(str)
 
-    def __init__(self, name: str) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._name = name
         self.language = "ko"  # Of the conversation so far.
         self._covered = threading.Event()
         self._stopped = threading.Event()
 
-    def start(self, language: str) -> None:
-        """Listen for "ko", "ja", or "auto" for both."""
+    def start(self, language: str, name: str) -> None:
+        """Listen for "ko", "ja", or "auto" for both. In Korean, listen carefully for the name."""
         if language != "auto":
             self.language = language
         self._stopped = threading.Event()
-        threading.Thread(target=self._run, args=(self._stopped, language), daemon=True).start()
+        threading.Thread(target=self._run, args=(self._stopped, language, name), daemon=True).start()
 
     def stop(self) -> None:
         self._stopped.set()
@@ -153,12 +153,12 @@ class Ears(QObject):
     def uncover(self) -> None:
         self._covered.clear()
 
-    def _run(self, stopped: threading.Event, language: str) -> None:
+    def _run(self, stopped: threading.Event, language: str, name: str) -> None:
         blocks: queue.Queue = queue.Queue()
         problem = "음성 인식 모델을 준비하지 못했습니다."
         try:
             listener = Listener(
-                self._name, language, lambda *amounts: stopped.is_set() or self.loading.emit(*amounts)
+                name, language, lambda *amounts: stopped.is_set() or self.loading.emit(*amounts)
             )
             if stopped.is_set():  # Turned off during the download.
                 return
