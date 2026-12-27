@@ -1,4 +1,7 @@
+import queue
+
 import numpy as np
+import pytest
 import torch
 
 from my_pet_agent import voice
@@ -23,3 +26,107 @@ def test_pieces_fit_together_like_one_sound():
 
     assert [len(piece) for piece in pieces] == [40] * 27 + [20]
     np.testing.assert_array_equal(np.concatenate(pieces), whole[0][len(clip) * SAMPLES :])
+
+
+RATE = 24000
+PIECE = RATE * voice.STEPS_AT_ONCE * 2 // 25  # The model makes 12.5 steps a second.
+
+
+def talk(*loudnesses):
+    """A second of a steady voice for each root mean square, in the pieces the model makes."""
+    at = np.arange(RATE * len(loudnesses)) / RATE
+    sound = np.sin(2 * np.pi * 300 * at) * np.repeat(loudnesses, RATE) * np.sqrt(2)
+    return [(piece, RATE) for piece in np.split(sound.astype(np.float32), range(PIECE, len(sound), PIECE))]
+
+
+def evened(pieces):
+    """The loudness of every second, and the whole sound."""
+    sound = np.concatenate([piece for piece, _ in voice._even(iter(pieces))])
+    return [np.sqrt(np.mean(second**2)) for second in sound.reshape(-1, RATE)], sound
+
+
+@pytest.mark.parametrize("start", [0.05, 0.1, 0.3])
+def test_a_long_answer_stays_as_loud_as_it_starts(start):
+    fading = [start * 10 ** (-second / 20) for second in range(12)]  # 1 dB less every second.
+    before = np.concatenate([piece for piece, _ in talk(*fading)])
+    after, sound = evened(talk(*fading))
+    assert before.dtype == sound.dtype == np.float32
+    assert len(sound) == len(before)
+    assert min(after) > start * 10 ** (-1.5 / 20)
+    assert max(after) < start * 1.05
+
+
+@pytest.mark.parametrize("loudness", [0.03, 0.1, 0.3])
+def test_a_steady_voice_is_not_changed(loudness):
+    pieces = talk(*[loudness] * 3)
+    np.testing.assert_allclose(evened(pieces)[1], np.concatenate([piece for piece, _ in pieces]), rtol=1e-3)
+
+
+def test_a_quiet_first_word_does_not_make_the_answer_quiet():
+    quiet_start = [
+        (piece * (0.3 if at < 1 else 1), RATE) for at, (piece, _) in enumerate(talk(0.1, 0.1, 0.1))
+    ]
+    assert evened(quiet_start)[0][-1] > 0.08
+
+
+def test_silence_at_the_start_does_not_matter():
+    np.testing.assert_allclose(evened(talk(0.001, 0, 0.2, 0.2, 0.2))[0], [0.001, 0, 0.2, 0.2, 0.2], rtol=0.03)
+
+
+def test_pauses_and_whispers_are_not_blown_up():
+    levels = [0.1, 0.012, 0.012, 0.012, 0.1, 0]
+    np.testing.assert_allclose(evened(talk(*levels))[0], levels, rtol=0.01)
+    quiet, _ = evened(talk(*(0.1 * 10 ** (-second * 2 / 20) for second in range(14))))
+    assert quiet[-1] < 0.1 * 10 ** (-26 / 20) * 4.4
+
+
+def test_the_loudness_changes_without_jumps():
+    pieces = [
+        (np.full(PIECE, loudness, np.float32), RATE) for loudness in [0.1] * 4 + [0.03, 0.03, 0.1, 0.3, 0.2]
+    ]
+    gains = np.concatenate(
+        [after / before for (after, _), (before, _) in zip(voice._even(iter(pieces)), pieces, strict=True)]
+    )
+    assert gains.max() > 1.2 and gains.min() < 0.8
+    assert np.abs(np.diff(gains)).max() < 0.001
+
+
+@pytest.mark.parametrize("quiet_start", [RATE // 50, 0])
+def test_a_loud_word_after_quiet_ones_is_turned_down_without_a_click(quiet_start):
+    pieces = [np.full(PIECE, loudness, np.float32) for loudness in [0.2] * 4 + [0.05] * 20 + [0.6] * 4]
+    pieces[24][:quiet_start] = 0.05
+    pieces[15][PIECE // 2] = 0.8  # A click of the tongue: only this piece is turned down.
+    evened = [after for after, _ in voice._even((piece, RATE) for piece in pieces)]
+    gains = np.concatenate([after / before for after, before in zip(evened, pieces, strict=True)])
+    assert gains.max() > 3.5  # So the loud word must be turned down.
+    loud = np.concatenate(evened[24:])
+    assert loud.max() <= 1 and loud[RATE // 100 :].max() <= 0.951
+    if quiet_start:  # Otherwise the first moment is cut off at 1, which hides the gain.
+        assert np.abs(np.diff(gains)).max() < 0.02
+
+
+@pytest.mark.filterwarnings("error")
+def test_a_silent_piece_stays_silent():
+    evened = [after for after, _ in voice._even(iter([(np.zeros(PIECE, np.float32), RATE)] * 2))]
+    assert not np.any(evened)
+
+
+@pytest.mark.parametrize("samples", [0, 1, 1199, 1201])
+def test_a_tiny_last_piece_is_fine(samples):
+    last = np.full(samples, 0.1, np.float32)
+    ((sound, rate),) = voice._even(iter([(last, RATE)]))
+    np.testing.assert_allclose(sound, last)
+
+
+def test_every_answer_is_evened_from_the_start(monkeypatch):
+    commands, events, played = queue.Queue(), queue.Queue(), []
+    monkeypatch.setattr(voice, "_load", lambda *_: None)
+    monkeypatch.setattr(voice, "_say", lambda model, text, wav, wav_text: iter(talk(0.3, 0.2, 0.1)))
+    monkeypatch.setattr(voice, "_play", lambda chunks, events: played.append([chunk for chunk, _ in chunks]))
+    for text in ("하나", "둘", None):
+        commands.put(text)
+    voice.speak(commands, events, "clip.wav", "말")
+    first, second = (np.concatenate(chunks) for chunks in played)
+    assert [events.get_nowait()[0] for _ in range(events.qsize())] == ["ready", "finished", "finished"]
+    np.testing.assert_array_equal(first, second)
+    np.testing.assert_array_equal(first, evened(talk(0.3, 0.2, 0.1))[1])
