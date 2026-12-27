@@ -12,7 +12,7 @@ from my_pet_agent import eyes, memos, models, settings
 from my_pet_agent.brain import Brain
 from my_pet_agent.call import NAME, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
-from my_pet_agent.pet_window import Bubble, PetWindow, announce, screen_reader_running
+from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.worker import Worker
@@ -33,8 +33,10 @@ GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
 VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
-TALK_ON_MS = 8_000  # No name is needed when the next sentence starts this soon after an answer.
+TALK_ON_MS = 30_000  # No name is needed when the next sentence starts this soon after an answer.
+TALK_ON_WITH_READER_MS = 8_000  # A screen reader talks all the time, and the pet would answer it.
 SENTENCE_MS = 20_000  # The longest sentence to wait for.
+ANSWER_SECONDS = 8  # The bubble stays at least this long after the voice has said it.
 TELL_PROGRESS_SECONDS = 15
 LOADING_PAUSE_SECONDS = 20  # Later downloads leave the bubble when nothing arrives for this long.
 NEW_TOPIC_MS = 30_000  # A call this long after an answer usually brings up something new.
@@ -48,7 +50,7 @@ def reading_seconds(text: str) -> float:
 class Pet(QObject):
     def __init__(self) -> None:
         super().__init__()
-        self.state = "idle"  # idle: needs its name; open: listens to everything; then thinking and talking.
+        self.state = "idle"  # idle: dozes until called; open: hears everything; then thinking and talking.
         self.window = PetWindow(NAME)
         self.bubble = Bubble(self.window)
         self.ears = Ears(NAME)
@@ -72,7 +74,7 @@ class Pet(QObject):
         self._greet = QTimer(self, singleShot=True, interval=GREETING_WAIT_MS)
         self._greet.timeout.connect(lambda: self._reply(GREETING[self.ears.language]))
         self._talk_on = QTimer(self, singleShot=True)
-        self._talk_on.timeout.connect(self._rest)
+        self._talk_on.timeout.connect(self._fall_asleep)
         self._forget = QTimer(self, singleShot=True, interval=FORGET_MS)
         self._forget.timeout.connect(self.brain.start)
         self._new_topic = False
@@ -245,7 +247,8 @@ class Pet(QObject):
         elif self.state == "open":
             mood = "listening"
         else:
-            mood = "idle" if self._greeted and self._ears_ready else "sleeping"
+            # It must never look awake while it ignores words without its name.
+            mood = "dozing" if self._greeted and self._ears_ready else "sleeping"
         self.window.set_mood(mood)
         if mood in ("thinking", "looking", "searching", "talking", "resting"):
             self.ears.cover()
@@ -255,7 +258,7 @@ class Pet(QObject):
     def _on_speaking(self) -> None:
         self._greet.stop()
         if self.state == "open":
-            self._talk_on.start(SENTENCE_MS)
+            self._talk_on.start(max(SENTENCE_MS, self._talk_on.remainingTime()))
 
     def _on_quiet(self) -> None:
         if self.state == "open":
@@ -354,7 +357,7 @@ class Pet(QObject):
         self.window.set_mouth(0)
         shown = self._answer + self._memo
         reading = reading_seconds(shown)
-        self.bubble.say(shown, reading + TALK_ON_MS / 1000)
+        self.bubble.say(shown, reading + ANSWER_SECONDS)
         self._listen_after(reading)
 
     def _listen_after(self, reading: float) -> None:
@@ -381,7 +384,7 @@ class Pet(QObject):
             shown = self._answer + self._memo
             reading = reading_seconds(shown) if self._memo else 0  # The voice did not read the memo.
             if self.bubble.text == shown:
-                self.bubble.say(shown, max(reading, TALK_ON_MS / 1000), aloud=True)
+                self.bubble.say(shown, max(reading, ANSWER_SECONDS), aloud=True)
                 if self._memo:
                     announce(self.bubble, self._memo.strip())
             self._listen_after(reading)
@@ -399,23 +402,31 @@ class Pet(QObject):
 
     def _on_brain_locked_out(self, reason: str) -> None:
         self._brain_problem = reason
-        self._on_brain_failed(reason)
+        self._rest()
+        self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 
     def _on_brain_failed(self, reason: str) -> None:
         if self._searching and self._voice_ready:  # It promised aloud to look it up.
             self._reply(SEARCH_FAILED[self.ears.language], f"\n\n{reason}")
             return
-        self._rest()
-        self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
+        self._watch(False)
+        self._answer, self._memo = reason, ""
+        self._set_state("talking")
+        self._show_only()  # And stay awake, so that the user can simply say it again.
 
     def _stay_open(self) -> None:
         self._forget.start()
         if not self._may_listen():
             self._rest()
             return
-        self._open_until = time.monotonic() + TALK_ON_MS / 1000
-        self._talk_on.start(TALK_ON_MS)
+        talk_on = TALK_ON_WITH_READER_MS if screen_reader_running() else TALK_ON_MS
+        self._open_until = time.monotonic() + talk_on / 1000
+        self._talk_on.start(talk_on)
         self._set_state("open")
+
+    def _fall_asleep(self) -> None:
+        self._rest()
+        announce(self.window, MOOD_NAMES["dozing"])  # Not everybody sees that it dozes.
 
     def _rest(self) -> None:
         for timer in (self._greet, self._talk_on, self._listen_again):

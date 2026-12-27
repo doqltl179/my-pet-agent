@@ -30,7 +30,7 @@ LOOKUP_WANTED = "조사 부탁"
 NOT_ASKED = "사용자가 찾아봐 달라고 하지 않았어. 아는 만큼만 말하고 '찾아볼까?'라고 물어봐."
 ENOUGH = "이미 충분히 찾아봤어. 지금까지 찾은 것으로 답해."
 TOO_LONG = f"검색어가 너무 길어. 꼭 필요한 낱말만 골라 {QUERY_LETTERS}글자 안으로 다시 찾아봐."
-CUT_OFF = "Claude와 연결이 끊겼어. 다시 불러 줄래?"
+CUT_OFF = "Claude와 연결이 끊겼어. 다시 말해 줄래?"
 
 PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "モモ"야.
 
@@ -101,7 +101,7 @@ class Brain(QObject):
         self._lookups = 0
         self._too_long = QTimer(self, singleShot=True)
         self._too_long.timeout.connect(
-            lambda: self._on_broke(self._chat, "대답이 너무 오래 걸려. 다시 불러 줄래?")
+            lambda: self._on_broke(self._chat, "대답이 너무 오래 걸려. 다시 말해 줄래?")
         )
         self._opened.connect(self._on_opened)
         self._refused.connect(self._on_refused)
