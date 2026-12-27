@@ -307,7 +307,7 @@ class Pet(QObject):
 
     def _on_wants_to_look(self) -> None:
         """Claude found that it cannot answer without the screen."""
-        picture = eyes.picture() if self.state == "thinking" and self._may_listen() else None
+        picture = eyes.picture() if self._may_listen() else None
         if picture:
             self._watch(True)
             self._refresh()
