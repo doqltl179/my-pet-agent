@@ -12,7 +12,8 @@ import traceback
 from my_pet_agent import models
 
 STEPS_AT_ONCE = 4  # About a third of a second of speech; the first piece decides how fast an answer starts.
-# The sound decoder looks back 72 steps. With fewer, the pieces do not fit together and crackle at the joins.
+# Each layer of the sound decoder looks back 72 steps. With too few steps the pieces crackle at the joins:
+# 25 did and 100 did not, measured with the real model, which the tests do not run.
 EARLIER_STEPS = 100
 STEPS_PER_LETTER = 6  # Korean needs about 2.5 model steps per syllable; more than this is a runaway clip.
 

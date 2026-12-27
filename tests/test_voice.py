@@ -3,7 +3,7 @@ import torch
 
 from my_pet_agent import voice
 
-LOOKS_BACK = 72  # Steps the real sound decoder looks back.
+LOOKS_BACK = 72  # Steps one layer of the real sound decoder looks back.
 SAMPLES = 10
 
 
