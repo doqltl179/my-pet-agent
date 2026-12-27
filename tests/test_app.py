@@ -70,6 +70,7 @@ def pet(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "Ears", FakeEars)
     monkeypatch.setattr(app, "Brain", FakeBrain)
     monkeypatch.setattr(app, "Worker", FakeWorker)
+    monkeypatch.setattr(app, "screen_reader_running", lambda: False)
     pet = app.Pet()
     pet.start()
     pet.ears.ready.emit()
@@ -99,7 +100,9 @@ def test_a_call_is_answered_with_voice_and_bubble(pet):
     assert pet.voice.said == ["너 기다렸지!"]
     pet.voice.event.emit("started", None)
     assert pet.bubble.text == "너 기다렸지!"
+    assert not pet.bubble._hide.isActive()  # Stays until the pet has said all of it.
     pet.voice.event.emit("finished", None)
+    assert pet.bubble._hide.remainingTime() > 0
     assert pet.ears.covered
     finish(pet._listen_again)
     assert not pet.ears.covered
@@ -159,7 +162,7 @@ def test_without_a_voice_the_bubble_answers(pet):
 
 
 def test_the_pet_does_not_hear_a_screen_reader(pet, monkeypatch):
-    monkeypatch.setattr(app.QAccessible, "isActive", lambda: True)
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
     pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
     pet.ears.heard.emit("모모야 뭐 해?")
     pet.brain.answered.emit("너 기다렸지!")

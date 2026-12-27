@@ -5,14 +5,14 @@ import sys
 import time
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QAccessible, QCursor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from my_pet_agent import settings
 from my_pet_agent.brain import Brain
 from my_pet_agent.call import is_call, is_only_name
 from my_pet_agent.ears import Ears
-from my_pet_agent.pet_window import Bubble, PetWindow
+from my_pet_agent.pet_window import Bubble, PetWindow, screen_reader_running
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.worker import Worker
@@ -195,23 +195,21 @@ class Pet(QObject):
 
     def _show_only(self) -> None:
         self.window.set_mouth(0)
-        self._show_answer(aloud=False)
+        reading = reading_seconds(self._answer)
+        self.bubble.say(self._answer, reading + TALK_ON_MS / 1000)
         # A screen reader says the text aloud, and the pet must not answer that.
-        read_aloud = QAccessible.isActive()
-        self._listen_again.start(int(reading_seconds(self._answer) * 1000) if read_aloud else ECHO_MS)
-
-    def _show_answer(self, aloud: bool) -> None:
-        self.bubble.say(self._answer, reading_seconds(self._answer) + TALK_ON_MS / 1000, aloud)
+        self._listen_again.start(int(reading * 1000) if screen_reader_running() else ECHO_MS)
 
     def _on_voice(self, name: str, value: object) -> None:
         if name == "ready":
             self._voice_ready = True
             self._say_hello()
         elif name == "started" and self.state == "talking":
-            self._show_answer(aloud=True)
+            self.bubble.say(self._answer, aloud=True)
         elif name == "level":
             self.window.set_mouth(value)
         elif name == "finished" and self.state == "talking":
+            self.bubble.say(self._answer, TALK_ON_MS / 1000, aloud=True)
             self._listen_again.start(ECHO_MS)
         elif name == "failed":
             self._voice_ready = False
@@ -219,7 +217,8 @@ class Pet(QObject):
             if self.state == "talking":
                 self._show_only()
             elif self._greeted:
-                self.bubble.say(f"목소리를 못 내게 됐어. 글로만 답할게. {value}")
+                problem = f"목소리를 못 내게 됐어. 글로만 답할게. {value}"
+                self.bubble.say(problem, reading_seconds(problem))
             self._say_hello()
 
     def _on_brain_failed(self, reason: str) -> None:

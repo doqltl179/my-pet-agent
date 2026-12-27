@@ -1,8 +1,10 @@
 """The pet on the desktop and its speech bubble."""
 
+import ctypes
 import math
 import random
 import time
+import winreg
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -30,6 +32,8 @@ FUR_SHADE = QColor("#f2d9c9")
 BLUSH = QColor(255, 150, 150, 120)
 EAR = QColor("#ffc9c2")
 
+SPI_GETSCREENREADER = 0x0046
+
 CALM_MS = 100  # Breathing and blinking only: the pet is on screen all day.
 LIVELY_MS = 33
 
@@ -37,6 +41,19 @@ LIVELY_MS = 33
 def announce(widget: QWidget, text: str) -> None:
     """Have a screen reader say text that appears without getting the focus."""
     QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
+
+
+def screen_reader_running() -> bool:
+    """Ask Windows, because Qt's own flag also turns on for programs that are not screen readers."""
+    flag = ctypes.c_int(0)
+    ctypes.windll.user32.SystemParametersInfoW(SPI_GETSCREENREADER, 0, ctypes.byref(flag), 0)
+    if flag.value:
+        return True
+    try:  # Narrator does not set the flag above.
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Narrator\NoRoam") as narrator:
+            return winreg.QueryValueEx(narrator, "RunningState")[0] == 1
+    except OSError:
+        return False
 
 
 def wants_less_motion() -> bool:
