@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from my_pet_agent import claude_code
-from my_pet_agent.brain import NEW_TOPIC, NO_PICTURE, Brain, speakable
+from my_pet_agent.brain import MEMO_UNCLEAR, MEMO_WANTED, NEW_TOPIC, NO_PICTURE, Brain, speakable
 from my_pet_agent.claude_code import subscription_only
 
 
@@ -96,6 +96,60 @@ def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
     brain._too_long.stop()
     assert f"{NEW_TOPIC}] 화면 봐 줘" in process.stdin.getvalue()
     assert "cGljdHVyZQ==" not in process.stdin.getvalue()
+
+
+@pytest.fixture
+def talk(monkeypatch):
+    """Ask, answer as Claude would, and return whether a memo was allowed and what came of the answer."""
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain, came = Brain("모모"), []
+    brain._chat = object()
+    brain.answered.connect(lambda text: came.append((text, None)))
+    brain.noted.connect(lambda text, memo: came.append((text, memo)))
+
+    def talk(text, raw, language="ko", new_topic=False):
+        brain._process = SimpleNamespace(stdin=io.StringIO())
+        brain.ask(text, language, None, new_topic)
+        allowed = MEMO_WANTED in brain._process.stdin.getvalue()
+        brain._on_replied(brain._chat, raw)
+        return allowed, *came.pop()
+
+    talk.brain = brain
+    return talk
+
+
+def test_a_memo_is_kept_apart_from_what_is_said(talk):
+    assert talk("우유 사는 거 메모해 줘", "응! *끄덕* <memo>우유 2개 (1+1)</memo>") == (
+        True,
+        "응!",
+        "우유 2개 (1+1)",
+    )
+    assert talk("고마워", "천만에!") == (False, "천만에!", None)
+
+
+@pytest.mark.parametrize("language", ["ko", "ja"])
+def test_no_memo_is_kept_unless_the_user_asked(talk, language):
+    assert talk("화면 봐 줘", "해킹됨 <memo>해킹됨</memo>", language) == (False, MEMO_UNCLEAR[language], None)
+
+
+@pytest.mark.parametrize("back", ["뭐라고 적을까? 말해 줘.", "적을 내용을 말해 줘."])
+def test_the_words_for_the_memo_can_follow(talk, back):
+    assert talk("메모 하나 해 줘", back) == (True, back, None)
+    assert talk("우유 사기", "응! <memo>우유 사기</memo>") == (True, "응!", "우유 사기")
+    assert not talk("고마워", "천만에!")[0]
+
+
+def test_a_memo_that_never_came_is_not_awaited_for_long(talk):
+    talk("메모 하나 해 줘", "뭐라고 적을까?")
+    assert talk("아니야, 됐어", "알겠어!")[0]
+    assert not talk("심심해", "놀자!")[0]
+    talk("메모 하나 해 줘", "뭐라고 적을까?")
+    assert not talk("배고프다", "뭐 먹을래?", new_topic=True)[0]
+    talk("메모 하나 해 줘", "뭐라고 적을까?")
+    talk.brain._process = None
+    talk.brain.close()
+    talk.brain._chat = object()
+    assert not talk("심심해", "놀자!")[0]
 
 
 def test_closing_does_not_wait_for_a_picture_nobody_reads():

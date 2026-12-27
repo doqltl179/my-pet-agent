@@ -34,6 +34,7 @@ class FakeEars(QObject):
 
 class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
+    noted = Signal(str, str)
 
     def __init__(self, name):
         super().__init__()
@@ -548,6 +549,69 @@ def test_a_new_language_does_not_hide_an_answer(pet):
 
 def test_japanese_stays_longer_because_its_letters_take_longer_to_read():
     assert app.reading_seconds("今日は日曜日だよ") > app.reading_seconds("오늘은일요일이야")
+
+
+def test_a_memo_is_saved_and_shown_but_not_read_aloud(pet, tmp_path):
+    pet.ears.heard.emit("모모야, 우유 사는 거 메모해 줘", "ko")
+    pet.brain.noted.emit("응, 적어 뒀어!", "우유 2개\n달걀")
+    (file,) = (tmp_path / "memos").iterdir()
+    assert file.read_text(encoding="utf-8") == "우유 2개\n달걀\n"
+    assert pet.voice.said == ["응, 적어 뒀어!"]
+    shown = "응, 적어 뒀어!\n\n메모: 우유 2개\n달걀"
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == shown
+    pet.voice.event.emit("finished", None)
+    assert pet.bubble.text == shown
+    finish(pet._listen_again)
+    pet.ears.heard.emit("고마워", "ko")
+    pet.brain.answered.emit("천만에!")
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == "천만에!"
+
+
+def test_a_memo_is_shown_without_a_voice_too(pet):
+    pet.voice.event.emit("failed", "x")
+    pet.ears.heard.emit("モモちゃん、牛乳ってメモして", "ja")
+    pet.brain.noted.emit("うん！", "牛乳")
+    assert pet.bubble.text == "うん！\n\nメモ: 牛乳"
+
+
+@pytest.mark.parametrize("memo", ["가" * 300, "가\n" * 100])
+def test_a_long_memo_is_saved_whole_but_shown_in_part(pet, tmp_path, memo):
+    pet.ears.heard.emit("모모야, 이거 메모해 줘", "ko")
+    pet.brain.noted.emit("응!", memo)
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text.endswith("가…")
+    assert len(pet.bubble.text) < 220 and pet.bubble.text.count("\n") < 12
+    (file,) = (tmp_path / "memos").iterdir()
+    assert file.read_text(encoding="utf-8") == memo + "\n"
+
+
+def test_the_pet_admits_that_a_memo_was_not_saved(pet, tmp_path):
+    (tmp_path / "memos").write_text("a file where the folder should be", encoding="utf-8")
+    pet.ears.heard.emit("모모야, 우유 사는 거 메모해 줘", "ko")
+    pet.brain.noted.emit("응, 적어 뒀어!", "우유")
+    pet.voice.event.emit("started", None)
+    assert pet.voice.said == [app.MEMO_FAILED["ko"]]
+    assert pet.bubble.text.startswith(app.MEMO_FAILED["ko"])
+    assert "적어 뒀어" not in pet.bubble.text
+
+
+def test_the_pet_listens_again_after_a_screen_reader_read_the_memo(pet, monkeypatch):
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    pet.ears.heard.emit("모모야, 이거 메모해 줘", "ko")
+    pet.brain.noted.emit("응!", "가" * 80)
+    pet.voice.event.emit("started", None)
+    pet.voice.event.emit("finished", None)
+    assert pet._listen_again.interval() >= 10_000
+
+
+def test_the_menu_opens_the_memos(pet, monkeypatch, tmp_path):
+    opened = []
+    monkeypatch.setattr(app.memos.os, "startfile", opened.append)
+    (show,) = (action for action in pet.menu.actions() if action.text() == "메모 보기")
+    show.trigger()
+    assert opened == [tmp_path / "memos"] and opened[0].is_dir()
 
 
 @pytest.fixture
