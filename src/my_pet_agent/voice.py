@@ -9,6 +9,8 @@ import queue
 import threading
 import traceback
 
+from my_pet_agent import models
+
 STEPS_AT_ONCE = 4  # About a third of a second of speech; the first piece decides how fast an answer starts.
 # The sound decoder looks back 72 steps. With fewer, the pieces do not fit together and crackle at the joins.
 EARLIER_STEPS = 100
@@ -21,9 +23,9 @@ Keep everything the user asked for and add nothing that changes it. Answer with 
 
 
 def speak(commands, events, wav: str, wav_text: str) -> None:
-    """Say every text received. Events: ready, started, level (0 to 1), finished, failed."""
+    """Say every text received. Events: loading, ready, started, level (0 to 1), finished, failed."""
     try:
-        model = _load("TALK")
+        model = _load(models.TALK, events)
 
         for _ in _say(
             model, "준비됐어.", wav, wav_text
@@ -39,7 +41,7 @@ def speak(commands, events, wav: str, wav_text: str) -> None:
 
 
 def design(commands, events, description: str, line: str, out: str) -> None:
-    """Write a clip of `line` in the described voice to `out`. Events: done, failed."""
+    """Write a clip of `line` in the described voice to `out`. Events: loading, done, failed."""
     try:
         import numpy as np
         import soundfile
@@ -47,7 +49,7 @@ def design(commands, events, description: str, line: str, out: str) -> None:
         from my_pet_agent.claude_code import ask_once
 
         description = ask_once(DESCRIBE, description)
-        model = _load("DESIGN")
+        model = _load(models.DESIGN, events)
         clips, rate = model.generate_voice_design(
             text=line,
             instruct=description,
@@ -62,7 +64,7 @@ def design(commands, events, description: str, line: str, out: str) -> None:
         events.put(("failed", _explain(error)))
 
 
-def _load(which: str):
+def _load(which: tuple[str, str], events):
     import torch
 
     threading.Thread(target=_end_with_app, daemon=True).start()
@@ -70,9 +72,8 @@ def _load(which: str):
         raise RuntimeError("NVIDIA 그래픽카드를 찾지 못했습니다.")
     from faster_qwen3_tts import FasterQwen3TTS
 
-    from my_pet_agent import models
-
-    return FasterQwen3TTS.from_pretrained(str(models.fetch(getattr(models, which))))
+    folder = models.fetch(which, None, lambda done, total: events.put(("loading", (done, total))))
+    return FasterQwen3TTS.from_pretrained(str(folder))
 
 
 def _end_with_app() -> None:

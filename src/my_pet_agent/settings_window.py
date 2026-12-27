@@ -14,12 +14,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from my_pet_agent import settings
+from my_pet_agent import models, settings
 from my_pet_agent.pet_window import announce
 from my_pet_agent.voice import design
 from my_pet_agent.worker import Worker
@@ -64,6 +65,9 @@ class SettingsWindow(QWidget):
         self._save = QPushButton("저장하고 적용")
         self._status = QLabel(ABOUT_MAKING)
         self._status.setWordWrap(True)
+        self._loading = QProgressBar()
+        self._loading.setAccessibleName("모델 내려받기")
+        self._loading.hide()
         create = QGroupBox("새 목소리 만들기")
         form = QFormLayout(create)
         form.addRow("어떤 목소리인가요?", self._description)
@@ -75,6 +79,7 @@ class SettingsWindow(QWidget):
         form.addRow("목소리 이름", self._name)
         form.addRow(self._save)
         form.addRow(self._status)
+        form.addRow(self._loading)
 
         layout = QVBoxLayout(self)
         layout.addWidget(choose)
@@ -108,6 +113,8 @@ class SettingsWindow(QWidget):
 
     def _refresh(self) -> None:
         busy = self._designer.running
+        if not busy:
+            self._loading.hide()
         drafted = bool(self._described) and not busy
         self._make.setEnabled(not busy and bool(self._description.toPlainText().strip()))
         self._listen_draft.setEnabled(drafted)
@@ -135,7 +142,22 @@ class SettingsWindow(QWidget):
         self._refresh()
         self._tell(f"목소리를 만드는 중입니다. {ABOUT_MAKING}")
 
+    def _on_loading(self, done: float, total: float) -> None:
+        if done >= total:
+            self._loading.hide()
+            self._tell("모델을 다 받았습니다. 목소리를 만드는 중입니다.")
+            return
+        text = f"모델을 내려받는 중입니다. {models.amount(done, total)}"
+        if self._loading.isHidden():
+            self._loading.show()
+            self._tell(text)
+        self._status.setText(text)
+        self._loading.setValue(int(100 * done / total))
+
     def _on_designed(self, name: str, value: object) -> None:
+        if name == "loading":
+            self._on_loading(*value)
+            return
         if name == "done":
             self._described = self._making
             self._tell(

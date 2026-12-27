@@ -11,7 +11,7 @@ from my_pet_agent import ears
 @pytest.fixture
 def listening(monkeypatch):
     """Ears whose microphone gives no sound at all, like an unplugged headset."""
-    monkeypatch.setattr(ears, "Listener", lambda name: None)
+    monkeypatch.setattr(ears, "Listener", lambda *_: None)
     monkeypatch.setattr(ears, "SILENT_MICROPHONE_SECONDS", 0.3)
     monkeypatch.setattr(ears.sounddevice, "InputStream", lambda **_: contextlib.nullcontext())
     return ears.Ears("모모")

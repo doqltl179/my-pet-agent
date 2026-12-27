@@ -4,11 +4,12 @@ import pytest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
-from my_pet_agent import app, settings
+from my_pet_agent import app, pet_window, settings
 
 
 class FakeEars(QObject):
     ready, speaking, quiet, heard, failed = Signal(), Signal(), Signal(), Signal(str), Signal(str)
+    loading = Signal(float, float)
 
     def __init__(self, name):
         super().__init__()
@@ -64,7 +65,8 @@ class FakeWorker(QObject):
 
 
 @pytest.fixture
-def pet(monkeypatch, tmp_path):
+def new_pet(monkeypatch, tmp_path):
+    """A pet that is still getting ready."""
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(settings, "HOME", tmp_path)
     monkeypatch.setattr(app, "Ears", FakeEars)
@@ -73,10 +75,15 @@ def pet(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "screen_reader_running", lambda: False)
     pet = app.Pet()
     pet.start()
-    pet.ears.ready.emit()
-    pet.voice.event.emit("ready", None)
     yield pet
     pet.close()
+
+
+@pytest.fixture
+def pet(new_pet):
+    new_pet.ears.ready.emit()
+    new_pet.voice.event.emit("ready", None)
+    return new_pet
 
 
 def finish(timer):
@@ -249,3 +256,37 @@ def test_an_old_sign_in_problem_is_forgotten_after_an_answer(pet):
     finish(pet._talk_on)
     pet.voice.event.emit("ready", None)
     assert "준비됐어" in pet.bubble.text
+
+
+def test_the_bubble_shows_how_much_is_downloaded(new_pet):
+    new_pet.ears.loading.emit(100e6, 100e6)
+    assert new_pet.bubble.text == app.GETTING_READY
+
+    new_pet.voice.event.emit("loading", (900e6, 1900e6))
+    assert "50%" in new_pet.bubble.text
+    assert "2.0GB 중 1.0GB" in new_pet.bubble.text
+    assert new_pet.bubble._done == 0.5
+
+    new_pet.voice.event.emit("loading", (1900e6, 1900e6))
+    assert new_pet.bubble.text == app.GETTING_READY
+    assert new_pet.bubble._done is None
+
+
+def test_downloading_does_not_hide_a_microphone_problem(new_pet):
+    new_pet.ears.failed.emit("마이크로 들을 수 없습니다.")
+    new_pet.voice.event.emit("loading", (1e9, 2e9))
+    assert "마이크로 들을 수 없습니다." in new_pet.bubble.text
+
+
+def test_downloading_does_not_interrupt_a_conversation(pet):
+    pet.ears.heard.emit("모모야, 뭐 해?")
+    pet.voice.event.emit("loading", (1e9, 2e9))
+    assert pet.bubble.text == "…"
+
+
+def test_a_screen_reader_hears_every_tenth_of_a_download(new_pet, monkeypatch):
+    said = []
+    monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text.split("\n")[0][-3:]))
+    for percent in range(5, 35, 5):
+        new_pet.voice.event.emit("loading", (percent * 1e7, 1e9))
+    assert said == [" 5%", "10%", "20%", "30%"]

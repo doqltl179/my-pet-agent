@@ -225,6 +225,7 @@ class Bubble(QWidget):
 
     MARGIN = 18
     TAIL = 12
+    BAR = 10
 
     def __init__(self, pet: PetWindow) -> None:
         super().__init__(None, ON_TOP | Qt.WindowType.WindowTransparentForInput)
@@ -232,6 +233,7 @@ class Bubble(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._pet = pet
         self._text = ""
+        self._done = None
         self._below = False
         scale = QApplication.font().pointSizeF() / 9  # 9 points is the usual size of Windows text.
         self._font = QFont("Malgun Gothic")
@@ -245,9 +247,15 @@ class Bubble(QWidget):
     def text(self) -> str:
         return self._text
 
-    def say(self, text: str, seconds: float | None = None, aloud: bool = False) -> None:
-        """Show text until the next one, or for some seconds. `aloud` means the pet says it by voice."""
+    def say(
+        self, text: str, seconds: float | None = None, aloud: bool = False, done: float | None = None
+    ) -> None:
+        """Show text until the next one, or for some seconds. `done` (0 to 1) adds a progress bar.
+
+        `aloud` means a screen reader need not say it, for example because the pet does.
+        """
         self._text = text
+        self._done = done
         self.setAccessibleName(text)
         self._hide.stop()
         if seconds is not None:
@@ -258,11 +266,14 @@ class Bubble(QWidget):
         if not aloud:
             announce(self, text)
 
+    def _bar_room(self) -> int:
+        return 0 if self._done is None else self.BAR + 6
+
     def _place(self) -> None:
         self.setFont(self._font)
         box = self.fontMetrics().boundingRect(0, 0, self._room, 2000, int(WRAPPED), self._text)
         width = max(90, box.width() + 2 * self.MARGIN + 4)
-        height = box.height() + 2 * (self.MARGIN - 6) + self.TAIL
+        height = box.height() + 2 * (self.MARGIN - 6) + self.TAIL + self._bar_room()
         pet = self._pet.geometry()
         area = (QGuiApplication.screenAt(pet.center()) or QGuiApplication.primaryScreen()).availableGeometry()
         left = pet.center().x() - width // 2
@@ -293,7 +304,17 @@ class Bubble(QWidget):
         painter.setBrush(QColor("white"))
         painter.drawPath(shape.united(tail))
         painter.setFont(self._font)
-        painter.drawText(body.adjusted(self.MARGIN - 4, 2, 4 - self.MARGIN, -2), int(WRAPPED), self._text)
+        words = body.adjusted(self.MARGIN - 4, 2, 4 - self.MARGIN, -2 - self._bar_room())
+        painter.drawText(words, int(WRAPPED), self._text)
+        if self._done is not None:
+            bar = QRectF(
+                body.left() + self.MARGIN, words.bottom() - 4, body.width() - 2 * self.MARGIN, self.BAR
+            )
+            painter.setPen(QPen(INK, 1.5))
+            painter.drawRoundedRect(bar, self.BAR / 2, self.BAR / 2)
+            painter.setBrush(INK)
+            painter.setClipRect(QRectF(bar.left(), bar.top(), bar.width() * self._done, bar.height()))
+            painter.drawRoundedRect(bar, self.BAR / 2, self.BAR / 2)
 
 
 WRAPPED = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap

@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from my_pet_agent import settings
+from my_pet_agent import models, settings
 from my_pet_agent.brain import Brain
 from my_pet_agent.call import is_call, is_only_name
 from my_pet_agent.ears import Ears
@@ -19,10 +19,12 @@ from my_pet_agent.worker import Worker
 
 NAME = "모모"
 GREETING = "응, 왜 불렀어?"
+GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
 TALK_ON_MS = 8_000  # No name is needed when the next sentence starts this soon after an answer.
 SENTENCE_MS = 20_000  # The longest sentence to wait for.
+LOADING_PAUSE_SECONDS = 20  # Later downloads leave the bubble when nothing arrives for this long.
 FORGET_MS = 10 * 60_000  # A later call starts a new conversation.
 
 
@@ -42,6 +44,8 @@ class Pet(QObject):
         self.settings = SettingsWindow()
         self._ears_ready = self._voice_ready = self._greeted = False
         self._voice_problem = self._brain_problem = self._clip = None
+        self._loading: dict[str, tuple[float, float]] = {}
+        self._told_tenth = -1
         self._answer = ""
         self._open_until = 0.0
 
@@ -54,6 +58,7 @@ class Pet(QObject):
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
 
+        self.ears.loading.connect(lambda done, total: self._on_loading("ears", done, total))
         self.ears.ready.connect(self._on_ears_ready)
         self.ears.speaking.connect(self._on_speaking)
         self.ears.quiet.connect(self._on_quiet)
@@ -83,7 +88,7 @@ class Pet(QObject):
         self.window.move_to_corner()
         self.window.show()
         self.tray.show()
-        self.bubble.say("준비하는 중이야. 처음 켤 때는 모델을 내려받느라 오래 걸려.")
+        self.bubble.say(GETTING_READY)
         self.brain.start()
         self.ears.start()
         self._start_voice()
@@ -94,6 +99,22 @@ class Pet(QObject):
         self.brain.close()
 
     # Getting ready
+
+    def _on_loading(self, who: str, done: float, total: float) -> None:
+        self._loading[who] = done, total
+        # A conversation, or the message that the microphone does not work, must stay readable.
+        if self.state != "idle" or not self._listening.isChecked():
+            return
+        done, total = (sum(amounts) for amounts in zip(*self._loading.values(), strict=True))
+        seconds = LOADING_PAUSE_SECONDS if self._greeted else None
+        if done >= total:
+            self.bubble.say(GETTING_READY, seconds)
+            return
+        tenth = int(10 * done / total)
+        text = f"모델을 내려받는 중이야. {100 * done / total:.0f}%\n{models.amount(done, total)}"
+        # A screen reader hears every tenth, not every change.
+        self.bubble.say(text, seconds, aloud=tenth == self._told_tenth, done=done / total)
+        self._told_tenth = tenth
 
     def _on_ears_ready(self) -> None:
         self._ears_ready = True
@@ -206,6 +227,8 @@ class Pet(QObject):
             self._say_hello()
         elif name == "started" and self.state == "talking":
             self.bubble.say(self._answer, aloud=True)
+        elif name == "loading":
+            self._on_loading("voice", *value)
         elif name == "level":
             self.window.set_mouth(value)
         elif name == "finished" and self.state == "talking":

@@ -25,8 +25,8 @@ SILENT_MICROPHONE_SECONDS = 5
 class Listener:
     """Turns audio blocks into sentences, with a bias toward hearing the pet's name."""
 
-    def __init__(self, name: str) -> None:
-        folder = models.fetch(models.HEAR, models.HEAR_FILES)
+    def __init__(self, name: str, progress: models.Progress) -> None:
+        folder = models.fetch(models.HEAR, models.HEAR_FILES, progress)
         encoder, decoder, joiner, tokens = (str(folder / file) for file in models.HEAR_FILES)
         # The recognizer needs piece scores to split the name. Equal scores split it the same way.
         pieces = HOME / "pieces.vocab"
@@ -84,6 +84,7 @@ class Listener:
 
 
 class Ears(QObject):
+    loading = Signal(float, float)  # Bytes downloaded and bytes in all.
     ready = Signal()
     speaking = Signal()
     quiet = Signal()  # The sound that began with `speaking` had no words in it.
@@ -114,7 +115,7 @@ class Ears(QObject):
         blocks: queue.Queue = queue.Queue()
         problem = "음성 인식 모델을 준비하지 못했습니다."
         try:
-            listener = Listener(self._name)
+            listener = Listener(self._name, self.loading.emit)
             problem = "마이크로 들을 수 없습니다."
             with sounddevice.InputStream(
                 samplerate=RATE,
