@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from my_pet_agent import claude_code
-from my_pet_agent.brain import NO_PICTURE, Brain, speakable
+from my_pet_agent.brain import NEW_TOPIC, NO_PICTURE, Brain, speakable
 from my_pet_agent.claude_code import subscription_only
 
 
@@ -69,6 +69,12 @@ def test_small_talk_does_not_bring_up_the_screen(monkeypatch):
     assert NO_PICTURE not in question["message"]["content"][0]["text"]
 
 
+@pytest.mark.parametrize("new_topic", [False, True])
+def test_claude_is_told_about_a_new_topic(new_topic, monkeypatch):
+    _, question = sent(monkeypatch, "배고프다", "ko", None, new_topic)
+    assert (NEW_TOPIC in question["message"]["content"][0]["text"]) == new_topic
+
+
 @pytest.mark.parametrize("picture", [None, "cGljdHVyZQ=="])
 def test_a_picture_goes_only_with_its_own_question(picture, monkeypatch):
     model, question = sent(monkeypatch, "화면에 이건 뭐야?", "ko", picture)
@@ -84,11 +90,11 @@ def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
     brain = Brain("모모")
     brain._chat, process = object(), SimpleNamespace(stdin=io.StringIO())
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
-    brain.ask("화면 봐 줘", "ko", "cGljdHVyZQ==")  # Claude Code is still starting.
+    brain.ask("화면 봐 줘", "ko", "cGljdHVyZQ==", True)  # Claude Code is still starting.
     brain.forget_picture()
     brain._on_opened(brain._chat, process)
     brain._too_long.stop()
-    assert "화면 봐 줘" in process.stdin.getvalue()
+    assert f"{NEW_TOPIC}] 화면 봐 줘" in process.stdin.getvalue()
     assert "cGljdHVyZQ==" not in process.stdin.getvalue()
 
 

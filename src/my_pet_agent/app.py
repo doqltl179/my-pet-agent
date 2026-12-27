@@ -29,6 +29,7 @@ TALK_ON_MS = 8_000  # No name is needed when the next sentence starts this soon 
 SENTENCE_MS = 20_000  # The longest sentence to wait for.
 TELL_PROGRESS_SECONDS = 15
 LOADING_PAUSE_SECONDS = 20  # Later downloads leave the bubble when nothing arrives for this long.
+NEW_TOPIC_MS = 30_000  # A call this long after an answer usually brings up something new.
 FORGET_MS = 10 * 60_000  # A later call starts a new conversation.
 
 
@@ -63,6 +64,7 @@ class Pet(QObject):
         self._talk_on.timeout.connect(self._rest)
         self._forget = QTimer(self, singleShot=True, interval=FORGET_MS)
         self._forget.timeout.connect(self.brain.start)
+        self._new_topic = False
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
 
@@ -249,6 +251,9 @@ class Pet(QObject):
             return
         if self.state == "idle":
             self.window.hop()
+            # Calling only the name starts the timer again, so what was found then still counts.
+            paused = FORGET_MS - self._forget.remainingTime() > NEW_TOPIC_MS
+            self._new_topic = self._forget.isActive() and (self._new_topic or paused)
         self.ears.language = language
         if is_only_name(text):
             self._stay_open()
@@ -263,7 +268,8 @@ class Pet(QObject):
             self.bubble.say(LOOKING[language])
         else:
             self.bubble.say("…", aloud=True)
-        self.brain.ask(text, language, picture)
+        self.brain.ask(text, language, picture, self._new_topic)
+        self._new_topic = False
 
     def _look(self, text: str) -> str | None:
         """A picture of the screen, but only from a request to look until the end of that conversation."""
