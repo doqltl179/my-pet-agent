@@ -1,11 +1,13 @@
+import io
 import json
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from my_pet_agent import claude_code
-from my_pet_agent.brain import speakable
+from my_pet_agent.brain import NO_PICTURE, Brain, speakable
 from my_pet_agent.claude_code import subscription_only
 
 
@@ -48,3 +50,28 @@ def test_only_words_are_spoken():
         speakable("うん、「スターデューバレー」がおすすめだよ！🎮 どう？")
         == "うん、「スターデューバレー」がおすすめだよ！ どう？"
     )
+
+
+def sent(monkeypatch, *question):
+    brain = Brain("모모")
+    brain._chat, brain._process = object(), SimpleNamespace(stdin=io.StringIO())
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain.ask(*question)
+    brain._too_long.stop()
+    return map(json.loads, brain._process.stdin.getvalue().splitlines())
+
+
+def test_small_talk_does_not_bring_up_the_screen(monkeypatch):
+    _, question = sent(monkeypatch, "심심해", "ko")
+    assert NO_PICTURE not in question["message"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("picture", [None, "cGljdHVyZQ=="])
+def test_a_picture_goes_only_with_its_own_question(picture, monkeypatch):
+    model, question = sent(monkeypatch, "화면에 이건 뭐야?", "ko", picture)
+    wanted = claude_code.MODEL_FOR_PICTURES if picture else claude_code.MODEL
+    assert model["request"] == {"subtype": "set_model", "model": wanted}
+    *pictures, text = question["message"]["content"]
+    assert [part["source"]["data"] for part in pictures] == ([picture] if picture else [])
+    assert text["text"].endswith("] 화면에 이건 뭐야?")
+    assert (NO_PICTURE in text["text"]) == (picture is None)

@@ -39,6 +39,7 @@ class FakeBrain(QObject):
         super().__init__()
         self.asked = []
         self.languages = []
+        self.pictures = []
 
     def start(self):
         pass
@@ -46,9 +47,10 @@ class FakeBrain(QObject):
     def close(self):
         pass
 
-    def ask(self, text, language):
+    def ask(self, text, language, picture=None):
         self.asked.append(text)
         self.languages.append(language)
+        self.pictures.append(picture)
 
 
 class FakeWorker(QObject):
@@ -78,6 +80,7 @@ def new_pet(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "Brain", FakeBrain)
     monkeypatch.setattr(app, "Worker", FakeWorker)
     monkeypatch.setattr(app, "screen_reader_running", lambda: False)
+    monkeypatch.setattr(app.eyes, "picture", lambda: pytest.fail("Nobody asked the pet to look."))
     pet = app.Pet()
     pet.start()
     yield pet
@@ -481,3 +484,79 @@ def test_a_new_language_does_not_hide_an_answer(pet):
 
 def test_japanese_stays_longer_because_its_letters_take_longer_to_read():
     assert app.reading_seconds("今日は日曜日だよ") > app.reading_seconds("오늘은일요일이야")
+
+
+@pytest.fixture
+def screen(pet, monkeypatch):
+    """Pictures of the screen, numbered in the order they are taken."""
+    taken = []
+
+    def picture():
+        taken.append(f"picture {len(taken) + 1}")
+        return taken[-1]
+
+    monkeypatch.setattr(app.eyes, "picture", picture)
+    return taken
+
+
+def answer(pet):
+    pet.brain.answered.emit("응, 봤어.")
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+
+
+def watching_sign(pet):
+    return "화면 보기 켜짐" in pet.window.accessibleDescription() and "화면 보기" in pet.tray.toolTip()
+
+
+def test_the_pet_never_looks_at_the_screen_unasked(pet, screen):
+    pet.ears.heard.emit("화면 좀 봐 줘", "ko")  # Not a call.
+    pet.ears.heard.emit("모모야, 오늘 며칠이야?", "ko")
+    assert screen == []
+    assert pet.brain.pictures == [None]
+    assert not watching_sign(pet)
+
+
+def test_the_pet_looks_when_asked_and_until_the_conversation_ends(pet, screen):
+    pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
+    assert pet.brain.pictures == ["picture 1"]
+    assert watching_sign(pet)
+    assert pet.window._mood == "looking"
+    assert pet.bubble.text == app.LOOKING["ko"]
+    answer(pet)
+    assert watching_sign(pet)
+    pet.ears.heard.emit("그럼 이건 뭐야?", "ko")
+    assert pet.brain.pictures == ["picture 1", "picture 2"]
+    answer(pet)
+    finish(pet._talk_on)
+    assert pet.state == "idle"
+    assert not watching_sign(pet)
+    pet.ears.heard.emit("모모야, 이건 뭐야?", "ko")
+    assert pet.brain.pictures[-1] is None
+    assert len(screen) == 2
+
+
+def test_the_pet_stops_looking_when_told(pet, screen):
+    pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
+    answer(pet)
+    pet.ears.heard.emit("이제 화면 보지 마", "ko")
+    assert not watching_sign(pet)
+    assert pet.window._mood == "thinking"
+    assert pet.brain.pictures == ["picture 1", None]
+
+
+@pytest.mark.parametrize("ending", ["turned off", "failed"])
+def test_the_eyes_close_when_the_conversation_breaks_off(pet, screen, ending):
+    pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
+    if ending == "failed":
+        pet.brain.failed.emit("연결이 끊겼어.")
+    else:
+        pet._listening.trigger()
+    assert not watching_sign(pet)
+
+
+def test_a_screen_that_cannot_be_read_is_not_shown_as_watched(pet, monkeypatch):
+    monkeypatch.setattr(app.eyes, "picture", lambda: None)
+    pet.ears.heard.emit("모모야, 화면 좀 봐 줘", "ko")
+    assert pet.brain.pictures == [None]
+    assert not watching_sign(pet)

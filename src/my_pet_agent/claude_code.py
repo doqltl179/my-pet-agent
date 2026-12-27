@@ -10,6 +10,7 @@ from pathlib import Path
 from my_pet_agent.settings import HOME
 
 MODEL = "haiku"
+MODEL_FOR_PICTURES = "sonnet"  # Haiku misread Korean screens when it had to answer in Japanese.
 MISSING = "Claude Code가 없어서 대답을 못 해. 설치하고 로그인한 뒤 나를 다시 켜 줘."
 SIGN_IN_HELP = "터미널에서 claude auth login 으로 로그인한 뒤 다시 불러 줘."
 

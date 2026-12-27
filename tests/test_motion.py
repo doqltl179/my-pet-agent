@@ -77,6 +77,19 @@ def test_letters_over_the_head_tell_that_the_pet_only_dozes(pet):
     assert ink_over_the_head("dozing") > 20
 
 
+def test_a_small_monitor_over_the_head_tells_that_the_pet_looks_at_the_screen(pet):
+    def screen_blue():
+        image = draw(pet)
+        return sum(image.pixelColor(x, y).name() == "#cfe8ff" for x in range(80, 111) for y in range(28, 52))
+
+    pet.set_mood("listening")
+    assert screen_blue() == 0
+    pet.set_watching(True)
+    assert screen_blue() > 50
+    pet.set_watching(False)
+    assert screen_blue() == 0
+
+
 def test_the_bubble_stays_clear_of_the_pet(pet):
     image = draw(pet)
     top = next(
@@ -99,7 +112,7 @@ def test_less_motion_keeps_the_body_still(pet, clock, monkeypatch):
     monkeypatch.setattr(pet_window, "wants_less_motion", lambda: True)
     pet.hop()
     seen = []
-    for mood in ("idle", "dozing", "resting", "listening", "thinking"):
+    for mood in ("idle", "dozing", "resting", "listening", "thinking", "looking"):
         pet.set_mood(mood)
         first = draw(pet)
         clock[0] += 0.7
@@ -110,6 +123,7 @@ def test_less_motion_keeps_the_body_still(pet, clock, monkeypatch):
 
 def test_the_pet_stays_inside_its_window(pet, clock):
     right, bottom = pet.width() - 1, pet.height() - 1
+    pet.set_watching(True)
     for mood in MOOD_NAMES:
         pet.set_mood(mood)
         pet.hop()

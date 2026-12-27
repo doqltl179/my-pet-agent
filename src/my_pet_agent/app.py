@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from my_pet_agent import models, settings
+from my_pet_agent import eyes, models, settings
 from my_pet_agent.brain import Brain
 from my_pet_agent.call import NAME, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
@@ -20,6 +20,7 @@ from my_pet_agent.worker import Worker
 GREETING = {"ko": "응, 왜 불렀어?", "ja": "うん、どうしたの？"}
 HOW_TO_CALL = {"ko": f"{NAME}야", "ja": "モモちゃん(모모짱)"}
 LISTENING = {"auto": "한국어와 일본어로", "ko": "한국어로", "ja": "일본어로"}
+LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
 GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
 VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
@@ -47,6 +48,7 @@ class Pet(QObject):
         self.settings = SettingsWindow()
         self._ears_ready = self._voice_ready = self._greeted = False
         self._ears_news_waits = False
+        self._watching = False  # It may look at the screen. Only a request turns this on.
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
         self._progress = GETTING_READY
@@ -212,7 +214,9 @@ class Pet(QObject):
 
     def _refresh(self) -> None:
         """Match the microphone and the pet's face to the state, the menu and the settings window."""
-        if self.state in ("thinking", "talking"):
+        if self.state == "thinking" and self._watching:
+            mood = "looking"
+        elif self.state in ("thinking", "talking"):
             mood = self.state
         elif not self._may_listen():
             mood = "resting"
@@ -221,7 +225,7 @@ class Pet(QObject):
         else:
             mood = "idle" if self._greeted and self._ears_ready else "sleeping"
         self.window.set_mood(mood)
-        if mood in ("thinking", "talking", "resting"):
+        if mood in ("thinking", "looking", "talking", "resting"):
             self.ears.cover()
         else:
             self.ears.uncover()
@@ -248,9 +252,29 @@ class Pet(QObject):
         self._greet.stop()
         self._talk_on.stop()
         self._forget.stop()
+        picture = self._look(text)
         self._set_state("thinking")
-        self.bubble.say("…", aloud=True)
-        self.brain.ask(text, language)
+        if picture:
+            self.bubble.say(LOOKING[language])
+        else:
+            self.bubble.say("…", aloud=True)
+        self.brain.ask(text, language, picture)
+
+    def _look(self, text: str) -> str | None:
+        """A picture of the screen, but only from a request to look until the end of that conversation."""
+        if eyes.asks_to_stop(text):
+            self._watch(False)
+        elif eyes.asks_to_look(text):
+            self._watch(True)
+        picture = eyes.picture() if self._watching else None
+        if picture is None:
+            self._watch(False)
+        return picture
+
+    def _watch(self, on: bool) -> None:
+        self._watching = on
+        self.window.set_watching(on)
+        self.tray.setToolTip(f"{NAME}: 화면 보기 켜짐" if on else NAME)
 
     def _on_answered(self, text: str) -> None:
         self._brain_problem = None
@@ -319,6 +343,7 @@ class Pet(QObject):
     def _rest(self) -> None:
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
+        self._watch(False)
         self._set_state("idle")
 
     # Menu and settings
@@ -361,6 +386,7 @@ class Pet(QObject):
 
     def _stop_conversation(self) -> None:
         """Stop waiting for more, but let an answer that is on its way finish."""
+        self._watch(False)
         if self.state == "open":
             self._rest()
         else:

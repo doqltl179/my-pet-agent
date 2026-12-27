@@ -102,6 +102,7 @@ class PetWindow(DesktopWindow):
         self._mood = "sleeping"
         self._mood_began = time.monotonic()
         self._mouth = 0.0
+        self._watching = False
         self._motion = Motion()
         self._grabbed_at = None
         self._blink_at = time.monotonic() + 3
@@ -110,14 +111,23 @@ class PetWindow(DesktopWindow):
         self._clock.start()
 
     def set_mood(self, mood: str) -> None:
-        """One of sleeping, resting, idle, listening, thinking, talking. Long idleness turns into dozing."""
+        """One of MOOD_NAMES but "dozing", which long idleness turns into."""
         if mood != self._mood:
             self._mood_began = time.monotonic()
         self._mood = mood
         self._mouth = 0.0
         self._clock.setInterval(LIVELY_MS)  # A later tick slows it down when nothing moves much.
-        self.setAccessibleDescription(MOOD_NAMES[mood])
+        self._describe()
         self.update()
+
+    def set_watching(self, on: bool) -> None:
+        """Show the sign that tells the user that the pet may look at the screen."""
+        self._watching = on
+        self._describe()
+        self.update()
+
+    def _describe(self) -> None:
+        self.setAccessibleDescription(MOOD_NAMES[self._mood] + (", 화면 보기 켜짐" if self._watching else ""))
 
     def hop(self) -> None:
         self._motion.hop(time.monotonic())
@@ -170,6 +180,8 @@ class PetWindow(DesktopWindow):
         painter.drawEllipse(QPointF(0, 62), 48 - pose.lift, 7 - pose.lift / 6)
         if self._mood == "dozing":
             self._paint_snore(painter, nod(now - self._mood_began) if now else 0)
+        if self._watching:
+            self._paint_screen_sign(painter, pose)
         painter.translate(0, 62 - pose.lift)
         painter.rotate(pose.tilt)
         painter.scale(1 - pose.stretch * 0.7, 1 + pose.stretch)
@@ -204,6 +216,26 @@ class PetWindow(DesktopWindow):
                 )
                 painter.drawPolyline(letter)
         painter.setOpacity(1)
+
+    def _paint_screen_sign(self, painter: QPainter, pose: Pose) -> None:
+        """A small monitor with an eye in it, between the ears."""
+        painter.save()
+        painter.translate(0, 62)
+        painter.rotate(pose.tilt)
+        painter.translate(0, -140)  # It does not hop along, because the bubble is right above.
+        frame, foot = QRectF(-15, -10, 30, 18), (QPointF(-6, 11), QPointF(6, 11))
+        for color, width in ((QColor("white"), 6), (INK, 2.4)):  # Readable on dark and light desktops.
+            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setBrush(QColor("#cfe8ff"))
+            painter.drawLine(*foot)
+            painter.drawRoundedRect(frame, 3, 3)
+        painter.setPen(QPen(INK, 1.6))
+        painter.setBrush(QColor("white"))
+        painter.drawEllipse(QPointF(0, -1), 9, 5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(INK)
+        painter.drawEllipse(QPointF(pose.look_x, -1), 3.4, 3.4)
+        painter.restore()
 
     def _paint_ears(self, painter: QPainter, pose: Pose) -> None:
         for side, angle in ((-1, pose.left_ear), (1, pose.right_ear)):
@@ -259,7 +291,7 @@ class PetWindow(DesktopWindow):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawArc(QRectF(eye.x() - 7, eye.y() - 5, 14, 10), 200 * 16, 140 * 16)
                 continue
-            tall = 10.5 if self._mood == "listening" else 9
+            tall = 10.5 if self._mood in ("listening", "looking") else 9
             painter.save()
             if pose.lids > 0.05:
                 lid = eye.y() - tall + 2 * tall * pose.lids
@@ -290,7 +322,7 @@ class PetWindow(DesktopWindow):
             painter.drawArc(QRectF(0, 12, 9, 8), 180 * 16, 170 * 16)
 
 
-LIVELY = ("listening", "thinking", "talking")
+LIVELY = ("listening", "thinking", "looking", "talking")
 MOOD_NAMES = {
     "sleeping": "준비 중",
     "resting": "듣지 않는 중",
@@ -298,6 +330,7 @@ MOOD_NAMES = {
     "dozing": "졸면서 부르기를 기다리는 중",
     "listening": "듣는 중",
     "thinking": "생각하는 중",
+    "looking": "화면을 보고 생각하는 중",
     "talking": "말하는 중",
 }
 
