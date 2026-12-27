@@ -3,6 +3,7 @@
 import ctypes
 import math
 import random
+import re
 import time
 import winreg
 from ctypes import wintypes
@@ -348,7 +349,7 @@ class Bubble(DesktopWindow):
         super().__init__(ON_TOP | Qt.WindowType.WindowTransparentForInput)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._pet = pet
-        self._text = ""
+        self._text = self._words = ""
         self._done = None
         self._below = False
         scale = QApplication.font().pointSizeF() / 9  # 9 points is the usual size of Windows text.
@@ -371,6 +372,8 @@ class Bubble(DesktopWindow):
         `aloud` means a screen reader need not say it, for example because the pet does.
         """
         self._text = text
+        # A long link or Korean without spaces has no place to break, so it gets some that nobody sees.
+        self._words = re.sub("[!-~]{20}|[가-힣]{12}", "\\g<0>\u200b", text)
         # Each of these fonts lacks letters of the other language.
         fonts = ["Malgun Gothic", "Yu Gothic UI"]
         self._font.setFamilies(fonts[::-1] if is_japanese(text) else fonts)
@@ -394,7 +397,7 @@ class Bubble(DesktopWindow):
         area = (QGuiApplication.screenAt(pet.center()) or QGuiApplication.primaryScreen()).availableGeometry()
         for wider in (1, 1.5, 2, 3):
             room = min(int(self._room * wider), area.width() - 2 * self.MARGIN - 12)
-            box = self.fontMetrics().boundingRect(0, 0, room, 2000, int(WRAPPED), self._text)
+            box = self.fontMetrics().boundingRect(0, 0, room, 2000, int(WRAPPED), self._words)
             width = max(90, box.width() + 2 * self.MARGIN + 4)
             height = box.height() + 2 * (self.MARGIN - 6) + self.TAIL + self._bar_room()
             above, below = pet.top() - height + 28, pet.bottom() + 2  # The room above the ears is for hops.
@@ -428,7 +431,7 @@ class Bubble(DesktopWindow):
         painter.drawPath(shape.united(tail))
         painter.setFont(self._font)
         words = body.adjusted(self.MARGIN - 4, 2, 4 - self.MARGIN, -2 - self._bar_room())
-        painter.drawText(words, int(WRAPPED), self._text)
+        painter.drawText(words, int(WRAPPED), self._words)
         if self._done is not None:
             bar = QRectF(
                 body.left() + self.MARGIN, words.bottom() - 4, body.width() - 2 * self.MARGIN, self.BAR

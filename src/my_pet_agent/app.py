@@ -23,6 +23,7 @@ LISTENING = {"auto": "한국어와 일본어로", "ko": "한국어로", "ja": "�
 LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
 MEMO = {"ko": "메모", "ja": "メモ"}
 MEMO_FAILED = {"ko": "메모를 저장하지 못했어.", "ja": "メモを保存できなかったよ。"}
+NOT_SAVED = {"ko": "저장 안 된 이유", "ja": "保存できなかった理由"}
 MEMO_LINES, MEMO_LETTERS = 8, 200  # The bubble shows the start of a longer memo.
 MEMO_GOES_ON = {"ko": "… 나머지는 '메모 보기'에 있어.", "ja": "… 続きは「메모 보기」にあるよ。"}
 GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
@@ -306,7 +307,7 @@ class Pet(QObject):
         try:
             memos.save(memo)
         except OSError as problem:
-            self._reply(MEMO_FAILED[language], f"\n\n{problem.strerror or problem}")
+            self._reply(MEMO_FAILED[language], f"\n\n{NOT_SAVED[language]}: {problem.strerror or problem}")
             return
         start = "\n".join(memo.splitlines()[:MEMO_LINES])[:MEMO_LETTERS].rstrip()
         self._reply(text, f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}")

@@ -587,7 +587,9 @@ def test_a_long_memo_is_saved_whole_but_shown_in_part(pet, tmp_path, memo):
     assert file.read_text(encoding="utf-8") == memo + "\n"
 
 
-def test_the_pet_admits_that_a_memo_was_not_saved(pet, tmp_path):
+def test_the_pet_admits_that_a_memo_was_not_saved(pet, tmp_path, monkeypatch):
+    told = []
+    monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
     (tmp_path / "memos").write_text("a file where the folder should be", encoding="utf-8")
     pet.ears.heard.emit("모모야, 우유 사는 거 메모해 줘", "ko")
     pet.brain.noted.emit("응, 적어 뒀어!", "우유")
@@ -595,6 +597,8 @@ def test_the_pet_admits_that_a_memo_was_not_saved(pet, tmp_path):
     assert pet.voice.said == [app.MEMO_FAILED["ko"]]
     assert pet.bubble.text.startswith(app.MEMO_FAILED["ko"])
     assert "적어 뒀어" not in pet.bubble.text
+    pet.voice.event.emit("finished", None)
+    assert told[0].startswith(app.NOT_SAVED["ko"])  # The reason alone may be English.
 
 
 def test_the_pet_listens_again_after_a_screen_reader_read_the_memo(pet, monkeypatch):

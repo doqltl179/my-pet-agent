@@ -116,6 +116,15 @@ def test_a_long_bubble_stays_on_the_screen(pet, monkeypatch, scale, place):
         assert bubble.geometry().bottom() <= pet.geometry().top() + 28
 
 
+@pytest.mark.parametrize("word", ["https://example.com/" + "Wide" * 50, "가나다라" * 40])
+def test_a_long_word_stays_on_the_screen(pet, word):
+    pet.move_to_corner()
+    bubble = Bubble(pet)
+    bubble.say(f"메모: {word}")
+    assert QGuiApplication.primaryScreen().availableGeometry().contains(bubble.geometry())
+    assert bubble.text == bubble.accessibleName() == f"메모: {word}"
+
+
 def test_the_pet_bounces_to_its_voice():
     motion = Motion()
     assert max(pose.lift for pose in poses(motion, "talking", 0, 1, level=0)) == 0
