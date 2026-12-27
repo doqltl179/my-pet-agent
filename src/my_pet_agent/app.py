@@ -9,7 +9,7 @@ from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from my_pet_agent import eyes, memos, models, settings
-from my_pet_agent.brain import Brain
+from my_pet_agent.brain import Brain, Question
 from my_pet_agent.call import NAME, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running
@@ -59,7 +59,8 @@ class Pet(QObject):
         self.settings = SettingsWindow()
         self._ears_ready = self._voice_ready = self._greeted = False
         self._ears_news_waits = False
-        self._watching = False  # It may look at the screen. Only a request turns this on.
+        self._watching = False  # It sees the screen with every question until it falls asleep.
+        self._may_look = True  # Claude may ask for the screen. A no lasts until a request or sleep.
         self._searching = False  # Claude searches the web for the answer.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
         self._read_until = 0.0  # When a screen reader is through with the search words.
@@ -90,6 +91,7 @@ class Pet(QObject):
         self.brain.answered.connect(self._on_answered)
         self.brain.noted.connect(self._on_noted)
         self.brain.searching.connect(self._on_searching)
+        self.brain.wants_to_look.connect(self._on_wants_to_look)
         self.brain.failed.connect(self._on_brain_failed)
         self.brain.locked_out.connect(self._on_brain_locked_out)
         self.voice.event.connect(self._on_voice)
@@ -289,19 +291,31 @@ class Pet(QObject):
             self.bubble.say(LOOKING[language])
         else:
             self.bubble.say("…", aloud=True)
-        self.brain.ask(text, language, picture, self._new_topic)
+        may_look = self._may_look and not picture
+        self.brain.ask(Question(text, language, picture, self._new_topic, may_look))
         self._new_topic = False
 
     def _look(self, text: str) -> str | None:
         """A picture of the screen, but only from a request to look until the end of that conversation."""
         if eyes.asks_to_stop(text):
             self._watch(False)
+            self._may_look = self._may_look and not eyes.refuses_to_show(text)
         elif eyes.asks_to_look(text):
             self._watch(True)
+            self._may_look = True
         picture = eyes.picture() if self._watching else None
         if picture is None:
             self._watch(False)
         return picture
+
+    def _on_wants_to_look(self) -> None:
+        """Claude found that it cannot answer without the screen."""
+        picture = eyes.picture() if self._may_look else None
+        if picture:
+            self._watch(True)
+            self._refresh()
+            self.bubble.say(LOOKING[self.ears.language])
+        self.brain.show(picture)
 
     def _watch(self, on: bool) -> None:
         self._watching = on
@@ -432,6 +446,7 @@ class Pet(QObject):
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
         self._watch(False)
+        self._may_look = True
         self._set_state("idle")
 
     # Menu and settings
@@ -483,6 +498,7 @@ class Pet(QObject):
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
+        self._may_look = self.state == "idle"  # Asleep, there is nothing to say no to.
         if self.state == "open":
             self._rest()
         else:
