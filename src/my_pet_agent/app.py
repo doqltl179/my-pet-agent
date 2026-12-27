@@ -60,6 +60,7 @@ class Pet(QObject):
         self._ears_ready = self._voice_ready = self._greeted = False
         self._ears_news_waits = False
         self._watching = False  # It sees the screen with every question until it falls asleep.
+        self._may_look = True  # Claude may ask for the screen: not after a no, until asked again or asleep.
         self._searching = False  # Claude searches the web for the answer.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
         self._read_until = 0.0  # When a screen reader is through with the search words.
@@ -290,7 +291,7 @@ class Pet(QObject):
             self.bubble.say(LOOKING[language])
         else:
             self.bubble.say("…", aloud=True)
-        may_look = not picture and not eyes.asks_to_stop(text)
+        may_look = self._may_look and not picture
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look))
         self._new_topic = False
 
@@ -298,8 +299,10 @@ class Pet(QObject):
         """A picture of the screen, but only from a request to look until the end of that conversation."""
         if eyes.asks_to_stop(text):
             self._watch(False)
+            self._may_look = self._may_look and not eyes.refuses_to_show(text)
         elif eyes.asks_to_look(text):
             self._watch(True)
+            self._may_look = True
         picture = eyes.picture() if self._watching else None
         if picture is None:
             self._watch(False)
@@ -307,7 +310,7 @@ class Pet(QObject):
 
     def _on_wants_to_look(self) -> None:
         """Claude found that it cannot answer without the screen."""
-        picture = eyes.picture() if self._may_listen() else None
+        picture = eyes.picture() if self._may_look and self._may_listen() else None
         if picture:
             self._watch(True)
             self._refresh()
@@ -443,6 +446,7 @@ class Pet(QObject):
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
         self._watch(False)
+        self._may_look = True
         self._set_state("idle")
 
     # Menu and settings
@@ -494,6 +498,7 @@ class Pet(QObject):
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
+        self._may_look = False
         if self.state == "open":
             self._rest()
         else:

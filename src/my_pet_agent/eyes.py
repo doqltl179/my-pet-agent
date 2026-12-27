@@ -40,14 +40,26 @@ _JAPANESE = (
     f"|{SCREEN}に(?:今)?(?:何|なに)が[見み]える(?:の?$|か.{{0,4}}{_OSHIETE})"
 )
 LOOK = re.compile(f"{_KOREAN}|{_JAPANESE}")
-# Generous, and mostly without the word for the screen: closing the eyes by mistake does no harm.
-STOP = re.compile(
-    "그만(?!큼|두|둔|둘|뒀)|(?:보|봐주|읽)지(?:좀|는|도)*[마말않못]|안봐(?:$|도|줘도)|보면안|(?:볼|봐줄)필요"
-    f"|보는거.{{0,2}}(?:싫|하지)|{SCREEN}.{{0,6}}(?:됐어|싫|꺼(?:$|줘|도|버)|끄자|끄기|끝$|끝내|닫아|중지|종료|멈춰)"
-    "|(?:[見み]|読ま)(?:ないで(?!しょ|す)|なくて)|[見み](?:ちゃ|ては)(?:だめ|駄目|いけ)|[見み]るな(?![らんの])"
-    "|[見み]るの.{0,4}(?:やめ|止め|終わ|おしま|いや|嫌|いい)|[見み]て(?:ほしく|欲しく)な"
+# The user clearly does not want the pet to look, so Claude may not ask for the screen either.
+_REFUSE = (
+    "(?:보|봐주)지(?:좀|는|도)*[마말]|그만(?:좀)?(?:봐(?!도)|쳐다)|보기그만|안봐(?:$|도|줘도)|안보고(?:말|답|대답|알려)"
+    f"|{SCREEN}(?:을|은|는|도|좀|이제|그만)*(?:그만|보면안|[보읽]지(?:좀|는|도)*[마말않]|볼필요|됐어|싫"
+    "|꺼(?:$|줘|도|버)|끄자|끄기|끝$|끝내|닫아|중지|종료|멈춰)"
+    "|(?:[見み]|読ま)(?:ないで(?!しょ|す)|なくて)|[見み](?:ちゃ|ては)(?:(?:だめ|駄目)(?!な)|いけ)"
+    "|[見み]るな(?![らんの])|[見み]るの.{0,4}(?:やめ|止め|終わ|おしま|いや|嫌|いい)|[見み]て(?:ほしく|欲しく)な"
     f"|{SCREEN}[はをも]?(?:もう)?(?:いい(?:$|よ|です)|やめ|止め|終わり|おしまい|おふ|消して(?:$|くれ$|ください))"
 )
+REFUSE = re.compile(_REFUSE)
+# These may mean it, or something else ("이 팝업 그만 뜨게 해 줘"). They close the eyes, which does no harm:
+# Claude can still ask for the screen.
+STOP = re.compile(
+    f"{_REFUSE}|그만(?!큼|두|둔|둘|뒀)|(?:보|봐주|읽)지(?:좀|는|도)*[마말않못]|보면안|(?:볼|봐줄)필요"
+    f"|보는거.{{0,2}}(?:싫|하지)|{SCREEN}.{{0,6}}(?:됐어|싫|꺼(?:$|줘|도|버)|끄자|끄기|끝$|끝내|닫아|중지|종료|멈춰)"
+)
+
+
+def refuses_to_show(text: str) -> bool:
+    return REFUSE.search(plain_letters(text)) is not None
 
 
 def asks_to_stop(text: str) -> bool:

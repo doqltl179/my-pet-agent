@@ -288,12 +288,16 @@ def test_one_question_gets_only_a_few_searches(searcher):
     assert len(searcher.seen) == 2 * LOOKUPS
 
 
-def test_looking_at_the_screen_gives_no_extra_searches(searcher):
+def test_what_was_found_cannot_make_the_pet_look(searcher):
+    looks = []
+    searcher.wants_to_look.connect(lambda: looks.append(1))
     searcher.try_to_ask("이거 어떻게 고쳐?")
     for number in range(LOOKUPS):
         assert searcher.use(query=f"검색 {number}")["behavior"] == "allow"
-    searcher.show("cGljdHVyZQ==")
-    searcher.told()  # The question again, with the picture.
+    searcher._on_replied(searcher._chat, "<look>")
+    assert looks == []
+    assert NO_PICTURE in searcher.told()[-1]["message"]["content"][0]["text"]  # The question again.
+    assert searcher._too_long.interval() == brain_module.LOOKUP_TIMEOUT_MS
     assert searcher.use(query="또 검색")["message"] == ENOUGH
 
 

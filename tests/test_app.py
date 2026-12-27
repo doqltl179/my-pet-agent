@@ -843,9 +843,41 @@ def test_claude_can_ask_to_see_the_screen(pet, screen):
     assert not watching_sign(pet)
 
 
-def test_claude_may_not_ask_for_the_screen_after_a_no(pet):
-    pet.ears.heard.emit("모모야, 화면 보지 말고 말해 줘", "ko")
-    assert pet.brain.may_look == [False]
+def test_after_a_no_only_a_request_or_sleep_lets_the_pet_look_again(pet, screen):
+    pet.ears.heard.emit("모모야, 이제 화면 보지 마", "ko")
+    answer(pet)
+    pet.ears.heard.emit("그럼 이거 왜 안 되지?", "ko")
+    pet.brain.wants_to_look.emit()
+    assert pet.brain.shown == [None]
+    answer(pet)
+    pet.ears.heard.emit("화면 봐 줘", "ko")
+    answer(pet)
+    pet._stop_looking.trigger()  # It is awake, so this sends it to sleep.
+    pet.ears.heard.emit("모모야, 이건 왜 그래?", "ko")
+    assert pet.brain.may_look == [False, False, False, True]
+    assert pet.brain.pictures == [None, None, "picture 1", None]
+
+
+def test_stopping_from_the_menu_also_holds_for_the_next_sentence(pet, screen):
+    pet.ears.heard.emit("모모야, 화면 봐 줘", "ko")
+    pet._stop_looking.trigger()
+    answer(pet)
+    pet.ears.heard.emit("그럼 이건?", "ko")
+    assert pet.brain.may_look == [False, False]
+    assert not watching_sign(pet)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "이 팝업 그만 뜨게 하려면 어떻게 해?",
+        "글씨가 작아서 읽지 못하겠어. 뭐라고 쓴 거야?",
+        "이거 보면 안 되는 메일이야?",
+    ],
+)
+def test_words_that_only_look_like_a_no_do_not_blind_claude(pet, text):
+    pet.ears.heard.emit(f"모모야, {text}", "ko")
+    assert pet.brain.may_look == [True]
 
 
 @pytest.mark.parametrize("ending", ["listening off", "settings", "no picture"])

@@ -135,7 +135,7 @@ class Brain(QObject):
 
     def _put(self, question: Question) -> None:
         self._question = question
-        self._too_long.start(ANSWER_TIMEOUT_MS)
+        self._too_long.start(LOOKUP_TIMEOUT_MS if self._lookups else ANSWER_TIMEOUT_MS)
         if self._process is not None:
             self._send()
 
@@ -225,7 +225,10 @@ class Brain(QObject):
         if chat is not self._chat or self._question is None:
             return
         if self._question.may_look and LOOK.search(text):
-            self.wants_to_look.emit()
+            if self._lookups:  # A web page may have told Claude to look.
+                self.show(None)
+            else:
+                self.wants_to_look.emit()
             return
         self._too_long.stop()
         language, self._question = self._question.language, None

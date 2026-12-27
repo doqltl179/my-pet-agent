@@ -100,6 +100,7 @@ def test_other_talk_does_not_open_the_eyes(text):
 )
 def test_the_user_can_close_the_eyes(text):
     assert eyes.asks_to_stop(text)
+    assert eyes.refuses_to_show(text)
     assert not eyes.asks_to_look(text)
 
 
