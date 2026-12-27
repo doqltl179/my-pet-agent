@@ -101,7 +101,7 @@ class PetWindow(DesktopWindow):
         self._mood = "sleeping"
         self._mood_began = time.monotonic()
         self._mouth = 0.0
-        self._watching = False
+        self._watching = self._recording = False
         self._motion = Motion()
         self._grabbed_at = None
         self._blink_at = time.monotonic() + 3
@@ -131,8 +131,15 @@ class PetWindow(DesktopWindow):
         self._describe()
         self.update()
 
+    def set_recording(self, on: bool) -> None:
+        """Show the sign that tells the user that the pet records what is done on this PC."""
+        self._recording = on
+        self._describe()
+        self.update()
+
     def _describe(self) -> None:
-        self.setAccessibleDescription(MOOD_NAMES[self._mood] + (", 화면 보기 켜짐" if self._watching else ""))
+        signs = [", 화면 보기 켜짐"] * self._watching + [", 활동 기록 중"] * self._recording
+        self.setAccessibleDescription(MOOD_NAMES[self._mood] + "".join(signs))
 
     def hop(self) -> None:
         self._motion.hop(time.monotonic())
@@ -185,6 +192,7 @@ class PetWindow(DesktopWindow):
             self._paint_snore(painter, nod(now - self._mood_began) if now else 0)
         if self._watching:
             self._paint_screen_sign(painter, pose)
+        painter.save()
         painter.translate(0, 62 - pose.lift)
         painter.rotate(pose.tilt)
         painter.scale(1 - pose.stretch * 0.7, 1 + pose.stretch)
@@ -192,6 +200,23 @@ class PetWindow(DesktopWindow):
         self._paint_ears(painter, pose)
         self._paint_body(painter)
         self._paint_face(painter, pose, now)
+        painter.restore()
+        if self._recording:
+            self._paint_notebook(painter)
+
+    def _paint_notebook(self, painter: QPainter) -> None:
+        """It lies in front of the pet and does not move, so it is easy to overlook but always there."""
+        painter.save()
+        painter.translate(66, 56)
+        painter.rotate(8)
+        for color, width in ((QColor("white"), 6), (INK, 2.4)):  # Readable on dark and light desktops.
+            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setBrush(QColor("#ffe08a"))
+            painter.drawRoundedRect(QRectF(-9, -11, 18, 22), 2.5, 2.5)
+        painter.setPen(QPen(INK, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for line, end in ((-5, 5), (0, 5), (5, 1)):
+            painter.drawLine(QPointF(-4.5, line), QPointF(end, line))
+        painter.restore()
 
     def _paint_snore(self, painter: QPainter, nodded: float) -> None:
         for index in range(2):
