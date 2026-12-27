@@ -1,5 +1,6 @@
 """Connects the parts: hear a call, ask Claude, and answer with the voice and the bubble."""
 
+import contextlib
 import signal
 import sys
 import time
@@ -34,6 +35,8 @@ GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of t
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
 TALK_ON_MS = 30_000  # No name is needed when the next sentence starts this soon after an answer.
 TALK_ON_WITH_READER_MS = 8_000  # A screen reader talks all the time, and the pet would answer it.
+READER_CHECK_MS = 5000
+READER_CHECKS = 12  # Other programs can turn the signal on, too, so it counts only after a minute.
 SENTENCE_MS = 20_000  # The longest sentence to wait for.
 ANSWER_SECONDS = 8  # The bubble stays at least this long after the voice has said it.
 TELL_PROGRESS_SECONDS = 15
@@ -72,6 +75,8 @@ class Pet(QObject):
         self._told_at = 0.0
         self._answer = self._memo = ""  # What it says, and what the bubble shows below that.
         self._open_until = 0.0
+        self._reader_seen = 0  # Checks in a row that found a screen reader.
+        self._less_time = False  # Because of a screen reader.
 
         self._greet = QTimer(self, singleShot=True, interval=GREETING_WAIT_MS)
         self._greet.timeout.connect(lambda: self._reply(GREETING[self.ears.language]))
@@ -82,6 +87,9 @@ class Pet(QObject):
         self._new_topic = self._rename_after_answer = False
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
+        self._check_reader = QTimer(self, interval=READER_CHECK_MS)
+        self._check_reader.timeout.connect(self._look_for_reader)
+        self._check_reader.start()
 
         self.ears.loading.connect(lambda done, total: self._on_loading("ears", done, total))
         self.ears.ready.connect(self._on_ears_ready)
@@ -190,6 +198,8 @@ class Pet(QObject):
 
     def _on_ears_failed(self, reason: str) -> None:
         self._listening.setChecked(False)
+        if self.state == "open":
+            self._rest("마이크나 음성 인식에 문제가 생김")
         self._stop_listening()
         self.bubble.say(f"{reason} 확인한 뒤 나를 껐다가 다시 켜 줘.")
 
@@ -424,7 +434,7 @@ class Pet(QObject):
     def _on_brain_locked_out(self, reason: str) -> None:
         self._brain_problem = reason
         self._rename_after_answer = False  # The next conversation is a new one anyway.
-        self._rest()
+        self._rest("Claude에 연결하지 못함")
         self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 
     def _on_brain_failed(self, reason: str) -> None:
@@ -442,23 +452,32 @@ class Pet(QObject):
             self.brain.start()
         self._forget.start()
         if not self._may_listen():
-            self._rest()
+            self._rest("듣기가 꺼져 있거나 설정 창이 열려 있음")
             return
-        talk_on = TALK_ON_WITH_READER_MS if screen_reader_running() else TALK_ON_MS
+        self._less_time = self._reader_seen >= READER_CHECKS
+        talk_on = TALK_ON_WITH_READER_MS if self._less_time else TALK_ON_MS
         self._open_until = time.monotonic() + talk_on / 1000
         self._talk_on.start(talk_on)
         self._set_state("open")
 
+    def _look_for_reader(self) -> None:
+        self._reader_seen = self._reader_seen + 1 if screen_reader_running() else 0
+
     def _fall_asleep(self) -> None:
-        self._rest()
+        reader = ", 화면 낭독기 때문에 8초만 기다림" if self._less_time else ""
+        self._rest(f"말이 없었음{reader}")
         announce(self.window, MOOD_NAMES["dozing"])  # Not everybody sees that it dozes.
 
-    def _rest(self) -> None:
+    def _rest(self, why: str) -> None:
+        slept = self.state == "idle"
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
         self._watch(False)
         self._may_look = True
         self._set_state("idle")
+        if not slept:  # Nothing that was said goes in here.
+            with contextlib.suppress(OSError, ValueError):  # Not every terminal or file can take it.
+                print(f"{time.strftime('%H:%M:%S')} 잠듦: {why}", flush=True)
 
     # Menu and settings
 
@@ -533,7 +552,7 @@ class Pet(QObject):
         self._watch(False)
         self._may_look = self.state == "idle"  # Asleep, there is nothing to say no to.
         if self.state == "open":
-            self._rest()
+            self._rest("설정이나 메뉴에서 대화를 멈춤")
         else:
             self._refresh()
 
