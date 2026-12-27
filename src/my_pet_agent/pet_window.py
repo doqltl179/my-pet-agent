@@ -294,7 +294,7 @@ class PetWindow(DesktopWindow):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawArc(QRectF(eye.x() - 7, eye.y() - 5, 14, 10), 200 * 16, 140 * 16)
                 continue
-            tall = 10.5 if self._mood in ("listening", "looking") else 9
+            tall = 10.5 if self._mood in ("listening", "looking", "searching") else 9
             painter.save()
             if pose.lids > 0.05:
                 lid = eye.y() - tall + 2 * tall * pose.lids
@@ -316,16 +316,30 @@ class PetWindow(DesktopWindow):
         if self._mood == "talking" and self._mouth > 0.08:
             painter.setBrush(QColor("#e8757b"))
             painter.drawEllipse(QPointF(0, 21), 5 + self._mouth * 2, 2 + self._mouth * 7)
-        elif self._mood == "thinking":
+        elif self._mood in ("thinking", "searching"):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawLine(QPointF(-3, 19), QPointF(4, 18))
         else:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawArc(QRectF(-9, 12, 9, 8), 190 * 16, 170 * 16)
             painter.drawArc(QRectF(0, 12, 9, 8), 180 * 16, 170 * 16)
+        if self._mood == "searching":
+            self._paint_glass(painter, 5.5 * pose.look_x)
+
+    def _paint_glass(self, painter: QPainter, x: float) -> None:
+        """A magnifying glass in front of the eyes."""
+        rim, grip = QPointF(x + 12, 14), QPointF(x + 25, 29)
+        for color, width in ((INK, 8), (QColor("#f2b04c"), 4.5)):
+            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(rim, grip)
+        painter.setPen(QPen(INK, 3))
+        painter.setBrush(QColor(207, 232, 255, 110))
+        painter.drawEllipse(QPointF(x, 2), 17, 17)
+        painter.setPen(QPen(QColor("white"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawArc(QRectF(x - 12, -10, 24, 24), 110 * 16, 50 * 16)
 
 
-LIVELY = ("listening", "thinking", "looking", "talking")
+LIVELY = ("listening", "thinking", "looking", "searching", "talking")
 MOOD_NAMES = {
     "sleeping": "준비 중",
     "resting": "듣지 않는 중",
@@ -334,6 +348,7 @@ MOOD_NAMES = {
     "listening": "듣는 중",
     "thinking": "생각하는 중",
     "looking": "화면을 보고 생각하는 중",
+    "searching": "웹에서 찾아보는 중",
     "talking": "말하는 중",
 }
 

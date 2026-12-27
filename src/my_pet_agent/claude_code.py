@@ -47,7 +47,8 @@ def open_chat(prompt: str) -> subprocess.Popen:
     """
     return subprocess.Popen(
         [
-            *_command(prompt, "chat"),
+            *_command(prompt, "chat", "WebSearch"),
+            *("--permission-prompt-tool", "stdio"),  # It asks here before every search.
             "--input-format",
             "stream-json",
             "--output-format",
@@ -87,7 +88,7 @@ def ask_once(prompt: str, text: str) -> str:
     return answer["result"].strip()
 
 
-def _command(prompt: str, use: str) -> list[str]:
+def _command(prompt: str, use: str, tools: str = "") -> list[str]:
     if problem := sign_in_problem():  # Checked before every start, because another sign-in may be billed.
         raise RuntimeError(problem)
     HOME.mkdir(parents=True, exist_ok=True)
@@ -105,7 +106,7 @@ def _command(prompt: str, use: str) -> list[str]:
             str(file),
         ),
         *("--setting-sources", "", "--no-session-persistence"),
-        *("--tools", "", "--strict-mcp-config", "--disable-slash-commands"),
+        *("--tools", tools, "--strict-mcp-config", "--disable-slash-commands"),
     ]
 
 

@@ -9,8 +9,23 @@ from types import SimpleNamespace
 
 import pytest
 
+from my_pet_agent import brain as brain_module
 from my_pet_agent import claude_code
-from my_pet_agent.brain import MEMO_EMPTY, MEMO_UNCLEAR, MEMO_WANTED, NEW_TOPIC, NO_PICTURE, Brain, speakable
+from my_pet_agent.brain import (
+    ENOUGH,
+    LOOKUP_WANTED,
+    LOOKUPS,
+    MEMO_EMPTY,
+    MEMO_UNCLEAR,
+    MEMO_WANTED,
+    NEW_TOPIC,
+    NO_PICTURE,
+    NOT_ASKED,
+    QUERY_LETTERS,
+    TOO_LONG,
+    Brain,
+    speakable,
+)
 from my_pet_agent.claude_code import subscription_only
 
 
@@ -46,6 +61,24 @@ def test_nothing_is_sent_without_a_subscription(status, monkeypatch, tmp_path):
     assert ran == [["auth", "status"], ["auth", "status"]]
 
 
+def test_the_conversation_can_only_search_and_must_ask_first(monkeypatch, tmp_path):
+    started = []
+    monkeypatch.setattr(claude_code, "HOME", tmp_path)
+    monkeypatch.setattr(claude_code, "sign_in_problem", lambda: None)
+    monkeypatch.setattr(subprocess, "Popen", lambda command, **_: started.append(command))
+    claude_code.open_chat("prompt")
+    (command,) = started
+    assert command[command.index("--tools") + 1] == "WebSearch"
+    assert command[command.index("--permission-prompt-tool") + 1] == "stdio"
+    assert not any("allow" in part.lower() or "skip" in part or "bypass" in part for part in command[1:])
+
+    ran = []
+    result = SimpleNamespace(stdout=json.dumps({"result": "voice"}))
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: ran.append(command) or result)
+    claude_code.ask_once("prompt", "text")
+    assert ran[0][ran[0].index("--tools") + 1] == ""
+
+
 def test_only_words_are_spoken():
     assert speakable("*반짝* 안녕! 😊 오늘은 **뭐** 할까?") == "안녕! 오늘은 뭐 할까?"
     assert speakable("그래~ 좋아…") == "그래~ 좋아…"
@@ -53,6 +86,9 @@ def test_only_words_are_spoken():
         speakable("うん、「スターデューバレー」がおすすめだよ！🎮 どう？")
         == "うん、「スターデューバレー」がおすすめだよ！ どう？"
     )
+    assert speakable("최고 10℃, 최저 -3°C야") == "최고 10도, 최저 -3도야"
+    assert speakable("最高10℃だよ") == "最高10度だよ"
+    assert speakable("10° 정도야") == "10도 정도야"
 
 
 def sent(monkeypatch, *question):
@@ -175,3 +211,145 @@ def test_closing_does_not_wait_for_a_picture_nobody_reads():
     chat.wait(5)
     writer.join(5)
     assert not writer.is_alive()
+
+
+@pytest.fixture
+def searcher(monkeypatch):
+    """Ask a question, let Claude try to use a tool, and return what the pet tells Claude Code."""
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain = Brain("모모")
+    brain._chat, brain.seen = object(), []
+    brain.searching.connect(brain.seen.append)
+
+    def told(self=brain):
+        lines = self._process.stdin.getvalue().splitlines()
+        self._process.stdin = io.StringIO()
+        return [json.loads(line) for line in lines]
+
+    def ask(text, language="ko", new_topic=False):
+        brain._process = SimpleNamespace(stdin=io.StringIO())
+        brain.ask(text, language, None, new_topic)
+        return LOOKUP_WANTED in told()[-1]["message"]["content"][0]["text"]
+
+    def use(tool="WebSearch", **asked):
+        about = {"subtype": "can_use_tool", "tool_name": tool, "input": asked}
+        brain._on_asks(brain._chat, "request 1", about)
+        (answer,) = told()
+        assert answer["type"] == "control_response"
+        assert answer["response"]["subtype"] == "success"
+        assert answer["response"]["request_id"] == "request 1"
+        return answer["response"]["response"]
+
+    brain.try_to_ask, brain.use, brain.told = ask, use, told
+    yield brain
+    brain._too_long.stop()
+
+
+def test_a_lookup_the_user_asked_for_is_allowed(searcher):
+    assert searcher.try_to_ask("내일 날씨 찾아봐 줘")
+    assert searcher.use(query="내일 날씨", mode="extended") == {
+        "behavior": "allow",
+        "updatedInput": {"query": "내일 날씨", "mode": "standard"},
+    }
+    assert searcher.seen == ["내일 날씨"]
+
+
+def test_nothing_goes_out_that_the_bubble_does_not_show(searcher):
+    searcher.try_to_ask("이 오류 찾아봐 줘")
+    hidden = "오류\n0x80070643\u200b\u202e  해결"
+    allowed = searcher.use(query=hidden, allowed_domains=["name.example.com"])
+    assert allowed == {"behavior": "allow", "updatedInput": {"query": "오류 0x80070643 해결"}}
+    assert searcher.seen == ["오류 0x80070643 해결"]
+    assert searcher.use(query="가" * (QUERY_LETTERS + 1)) == {"behavior": "deny", "message": TOO_LONG}
+    assert len(searcher.seen) == 1
+    assert searcher.use(query="가" * QUERY_LETTERS)["behavior"] == "allow"  # The refused one did not count.
+
+
+def test_nothing_is_looked_up_unless_the_user_asked(searcher):
+    assert not searcher.try_to_ask("내일 날씨 어때?")
+    assert searcher.use(query="내일 날씨") == {"behavior": "deny", "message": NOT_ASKED}
+    assert searcher.try_to_ask("내일 날씨 찾아봐 줘")
+    assert searcher.use("Bash", command="dir")["behavior"] == "deny"
+    assert searcher.use("WebFetch", url="https://example.com")["behavior"] == "deny"
+    searcher._on_replied(searcher._chat, "맑대!")
+    assert searcher.use(query="다른 것")["behavior"] == "deny"  # The question is already answered.
+    assert not searcher.try_to_ask("고마워")
+    assert searcher.use(query="다른 것")["behavior"] == "deny"
+    assert searcher.seen == []
+
+
+def test_one_question_gets_only_a_few_searches(searcher):
+    for _ in range(2):  # Every question starts from zero.
+        searcher.try_to_ask("이거 조사해 줘")
+        for number in range(LOOKUPS):
+            assert searcher.use(query=str(number))["behavior"] == "allow"
+        assert searcher.use(query="more") == {"behavior": "deny", "message": ENOUGH}
+    assert len(searcher.seen) == 2 * LOOKUPS
+
+
+@pytest.mark.parametrize(
+    ("offer", "yes"), [("모르겠어. 찾아볼까?", "응"), ("調べてみようか？", "うん、お願い")]
+)
+def test_a_yes_to_the_offer_is_enough(searcher, offer, yes):
+    searcher.try_to_ask("내일 날씨 어때?")
+    searcher._on_replied(searcher._chat, offer)
+    assert searcher.try_to_ask(yes)
+    searcher._on_replied(searcher._chat, "맑대!")
+    assert not searcher.try_to_ask(yes)  # Only right after the offer.
+
+
+def test_an_offer_that_was_never_said_needs_no_yes(searcher):
+    searcher.try_to_ask("심심해")
+    searcher._on_replied(searcher._chat, "찾아볼까? <memo>놀기</memo>")  # The pet says something else.
+    assert not searcher.try_to_ask("응")
+    searcher.try_to_ask("우유 메모해 줘")
+    searcher._on_replied(searcher._chat, "적었어. 우유 값도 찾아볼까? <memo>우유</memo>")
+    assert searcher.try_to_ask("응")
+
+
+def test_other_replies_to_the_offer_are_no_yes(searcher):
+    searcher.try_to_ask("내일 날씨 어때?")
+    searcher._on_replied(searcher._chat, "모르겠어. 찾아볼까?")
+    assert not searcher.try_to_ask("아니, 됐어")
+    assert not searcher.try_to_ask("응")
+    searcher._on_replied(searcher._chat, "모르겠어. 찾아볼까?")
+    assert not searcher.try_to_ask("응", new_topic=True)
+    searcher._on_replied(searcher._chat, "모르겠어. 찾아볼까?")
+    searcher._process = None
+    searcher.close()
+    searcher._chat = object()
+    assert not searcher.try_to_ask("응")
+
+
+def test_a_search_gets_more_time_but_only_once(searcher):
+    searcher.try_to_ask("이거 조사해 줘")
+    assert searcher._too_long.interval() == brain_module.ANSWER_TIMEOUT_MS
+    searcher.use(query="1")
+    assert searcher._too_long.interval() == brain_module.LOOKUP_TIMEOUT_MS
+    searcher._too_long.start(5)
+    searcher.use(query="2")
+    assert searcher._too_long.interval() == 5
+    searcher.try_to_ask("고마워")
+    assert searcher._too_long.interval() == brain_module.ANSWER_TIMEOUT_MS
+
+
+def test_requests_of_an_earlier_conversation_and_of_other_kinds_get_no_answer(searcher):
+    searcher.try_to_ask("이거 조사해 줘")
+    about = {"subtype": "can_use_tool", "tool_name": "WebSearch", "input": {"query": "x"}}
+    searcher._on_asks(object(), "request 1", about)
+    searcher._on_asks(searcher._chat, "request 2", {"subtype": "hook_callback"})
+    assert searcher.told() == [] and searcher.seen == []
+
+
+def test_the_pet_hears_that_claude_wants_to_search(monkeypatch):
+    request = {"subtype": "can_use_tool", "tool_name": "WebSearch", "input": {"query": "날씨"}}
+    lines = [json.dumps({"type": "control_request", "request_id": "7", "request": request}), "not json"]
+    process = SimpleNamespace(stdin=io.StringIO(), stdout=lines, kill=lambda: None)
+    monkeypatch.setattr(claude_code, "open_chat", lambda prompt: process)
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain, seen = Brain("모모"), []
+    brain._question, brain._lookup_wanted = ("날씨 찾아봐 줘", "ko", None, False), True
+    brain.searching.connect(seen.append)
+    brain._chat = object()
+    brain._talk(brain._chat)
+    assert seen == ["날씨"]

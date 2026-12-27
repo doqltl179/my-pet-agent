@@ -34,7 +34,7 @@ class FakeEars(QObject):
 
 class FakeBrain(QObject):
     answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
-    noted = Signal(str, str)
+    noted, searching = Signal(str, str), Signal(str)
 
     def __init__(self, name):
         super().__init__()
@@ -611,6 +611,113 @@ def test_the_pet_listens_again_after_a_screen_reader_read_the_memo(pet, monkeypa
     pet.voice.event.emit("finished", None)
     assert pet._listen_again.interval() >= 10_000
     assert told == [f"메모: {'가' * 80}"]  # Without the answer, which the voice has read.
+
+
+def test_the_pet_tells_that_it_searches_and_then_answers(pet):
+    pet.ears.heard.emit("모모야, 내일 날씨 찾아봐 줘", "ko")
+    pet.brain.searching.emit("내일 서울 날씨")
+    assert pet.voice.said == [app.SEARCH["ko"]]
+    assert pet.bubble.text == f"{app.SEARCHING['ko']}\n내일 서울 날씨"
+    assert pet.window.accessibleDescription() == "웹에서 찾아보는 중"
+    assert pet.ears.covered
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text.startswith(app.SEARCHING["ko"])
+    pet.voice.event.emit("finished", None)
+    assert pet.ears.covered and not pet._listen_again.isActive()  # The answer is still to come.
+    pet.brain.searching.emit("서울 날씨 28일")
+    assert len(pet.voice.said) == 1  # Said once, however often it searches.
+    assert pet.bubble.text.endswith("서울 날씨 28일")
+    pet.brain.answered.emit("내일은 맑대!")
+    assert pet.window.accessibleDescription() == "말하는 중"
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == "내일은 맑대!"
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "open" and not pet.ears.covered
+
+
+def test_an_answer_waits_for_the_words_before_it(pet):
+    pet.ears.heard.emit("モモちゃん、天気を調べて", "ja")
+    pet.brain.searching.emit("天気")
+    pet.brain.answered.emit("晴れだよ！")
+    assert pet.voice.said == [app.SEARCH["ja"], "晴れだよ！"]
+    pet.voice.event.emit("started", None)  # The voice only now says that it will look it up.
+    assert pet.bubble.text == f"{app.SEARCHING['ja']}\n天気"
+    pet.voice.event.emit("finished", None)
+    assert not pet._listen_again.isActive()
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == "晴れだよ！"
+    pet.voice.event.emit("finished", None)
+    assert pet._listen_again.isActive()
+
+
+def test_a_search_without_a_voice_is_only_shown(pet, monkeypatch):
+    said = []
+    monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text))
+    pet.voice.event.emit("failed", "")
+    said.clear()
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("가" * 80)
+    assert pet.voice.said == []
+    assert said == [f"{app.SEARCHING['ko']}\n{'가' * 80}"]
+    pet.brain.answered.emit("찾았어!")
+    assert pet.bubble.text == "찾았어!"
+
+
+def test_a_screen_reader_hears_what_goes_out_to_the_web(pet, monkeypatch):
+    told = []
+    monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("가" * 80)
+    pet.brain.searching.emit("나" * 80)
+    assert told == ["가" * 80, "나" * 80]
+    pet.brain.answered.emit("찾았어!")
+    pet.voice.event.emit("finished", None)
+    pet.voice.event.emit("finished", None)
+    assert pet._listen_again.interval() > 20_000  # It still reads, and the pet must not answer that.
+
+
+def test_a_search_that_fails_is_told_aloud(pet):
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("이거")
+    pet.brain.failed.emit("대답이 너무 오래 걸려.")
+    assert pet.voice.said == [app.SEARCH["ko"], app.SEARCH_FAILED["ko"]]
+    pet.voice.event.emit("finished", None)
+    assert pet.ears.covered  # "찾아볼게!" ended, and the bad news comes next.
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.text == f"{app.SEARCH_FAILED['ko']}\n\n대답이 너무 오래 걸려."
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
+def test_a_voice_that_fails_during_a_search_does_not_block_the_next_answer(pet):
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("이거")
+    pet.voice.event.emit("failed", "")
+    pet.voice.event.emit("ready", None)
+    pet.brain.answered.emit("찾았어!")
+    pet.voice.event.emit("finished", None)
+    assert pet._listen_again.isActive()
+
+
+def test_a_search_that_fails_ends_the_sign(pet):
+    pet.voice.event.emit("failed", "")
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("이거")
+    pet.brain.failed.emit("대답이 너무 오래 걸려.")
+    assert pet.window.accessibleDescription() == "부르기를 기다리는 중"
+    pet.brain.searching.emit("늦은 검색")
+    assert pet.window.accessibleDescription() == "부르기를 기다리는 중"
+
+
+def test_ending_the_view_leaves_the_sign_of_the_search(pet, screen):
+    pet.ears.heard.emit("모모야, 화면 봐 줘. 이 오류 찾아봐 줘", "ko")
+    pet.brain.searching.emit("오류 코드")
+    pet._stop_looking.trigger()
+    assert pet.bubble.text.endswith("오류 코드")
+    assert pet.window.accessibleDescription() == "웹에서 찾아보는 중"
 
 
 def test_the_menu_opens_the_memos(pet, monkeypatch, tmp_path):
