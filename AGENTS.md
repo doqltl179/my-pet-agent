@@ -62,8 +62,15 @@ Each line's full rule lives on the linked page.
 
 ### Commands
 
+| Key | Command |
+|---|---|
+| `commands.install` | `uv sync` |
+| `commands.test` | `uv run pytest` |
+| `commands.lint` | `uv run ruff check` |
+| `commands.format` | `uv run ruff format` |
+| `commands.run` | `uv run my-pet-agent` |
 
-Not available (report the gap, do not guess): `install`, `build`, `test`, `lint`, `format`, `typecheck`, `e2e`, `run`, `worktree_setup`, `worktree_teardown`
+Not available (report the gap, do not guess): `build`, `typecheck`, `e2e`, `worktree_setup`, `worktree_teardown`
 
 ### Parameters
 

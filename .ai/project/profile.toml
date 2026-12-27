@@ -25,6 +25,13 @@ platform = "github"
 ci = false
 area_labels = []
 
+[commands]
+install = "uv sync"
+test = "uv run pytest"
+lint = "uv run ruff check"
+format = "uv run ruff format"
+run = "uv run my-pet-agent"
+
 [docs]
 readme = "README.md"
 changelog = ""
