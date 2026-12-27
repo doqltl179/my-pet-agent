@@ -18,9 +18,11 @@ STEPS_AT_ONCE = 4  # About a third of a second of speech; the first piece decide
 EARLIER_STEPS = 100
 STEPS_PER_LETTER = 6  # Korean needs about 2.5 model steps per syllable; more than this is a runaway clip.
 
-LOUDNESS = 0.1  # Of speech without its pauses, as root mean square. About how loud the model starts.
-LOUDNESS_SECONDS = 1.0  # How long it takes to follow a change.
+START_SECONDS = 1.0  # An answer stays as loud as its first second of speech.
+LOUDNESS_SECONDS = 1.0  # Two thirds of a change are made up for after this much speech.
 MOST_GAIN = 4.0
+LOUDEST = 0.95  # Sound above 1 is cut off, and that crackles.
+SILENCE = 0.005
 
 # The voice designer follows English descriptions far better than Korean ones.
 DESCRIBE = """Turn the user's wish for a character voice into an English instruction for a voice design model.
@@ -139,19 +141,30 @@ def _sound(decode, clip, pieces):
 
 
 def _even(chunks):
-    """Keep speech equally loud: the longer the model talks, the quieter it gets, by 10 dB in 13 seconds."""
+    """Keep speech as loud as it starts. The longer the model talks, the quieter it gets: 10 dB in 13 seconds.
+
+    Loudness is the root mean square of speech without its pauses.
+    """
     import numpy as np
 
-    loudness, gain = LOUDNESS, 1.0
+    wanted = loudness = heard = 0.0
+    gain = 1.0
     for chunk, rate in chunks:
         frame = rate // 20
         frames = chunk[: len(chunk) // frame * frame].reshape(-1, frame)
         power = np.mean(frames**2, axis=1)
-        speech = power[power > (0.15 * loudness) ** 2]  # A pause says nothing about how loud the voice is.
-        if len(speech):
-            follow = 1 - np.exp(-len(speech) * frame / rate / LOUDNESS_SECONDS)
+        speech = power[power > max(SILENCE, 0.15 * loudness) ** 2]
+        seconds = len(speech) * frame / rate
+        if seconds:
+            starts = heard < START_SECONDS
+            heard += seconds
+            follow = seconds / heard if starts else 1 - np.exp(-seconds / LOUDNESS_SECONDS)
             loudness = np.sqrt(loudness**2 + follow * (np.mean(speech) - loudness**2))
-        before, gain = gain, min(LOUDNESS / loudness, MOST_GAIN)
+            if starts:
+                wanted = loudness
+        before, gain = gain, min(wanted / loudness, MOST_GAIN) if loudness else 1.0
+        if loudest := np.abs(chunk).max(initial=0):
+            before, gain = min(before, LOUDEST / loudest), min(gain, LOUDEST / loudest)
         yield chunk * np.linspace(before, gain, len(chunk), dtype=np.float32), rate
 
 

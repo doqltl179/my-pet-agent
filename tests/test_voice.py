@@ -1,6 +1,7 @@
 import queue
 
 import numpy as np
+import pytest
 import torch
 
 from my_pet_agent import voice
@@ -44,30 +45,45 @@ def evened(pieces):
     return [np.sqrt(np.mean(second**2)) for second in sound.reshape(-1, RATE)], sound
 
 
-def test_a_long_answer_stays_as_loud_as_it_starts():
-    fading = [voice.LOUDNESS * 10 ** (-second / 20) for second in range(12)]  # 1 dB less every second.
+@pytest.mark.parametrize("start", [0.05, 0.1, 0.3])
+def test_a_long_answer_stays_as_loud_as_it_starts(start):
+    fading = [start * 10 ** (-second / 20) for second in range(12)]  # 1 dB less every second.
     before = np.concatenate([piece for piece, _ in talk(*fading)])
     after, sound = evened(talk(*fading))
     assert before.dtype == sound.dtype == np.float32
     assert len(sound) == len(before)
-    assert min(after) > voice.LOUDNESS * 10 ** (-1.5 / 20)
-    assert max(after) < voice.LOUDNESS * 1.05
+    assert min(after) > start * 10 ** (-1.5 / 20)
+    assert max(after) < start * 1.05
 
 
-def test_a_steady_voice_is_not_changed():
-    pieces = talk(*[voice.LOUDNESS] * 3)
+@pytest.mark.parametrize("loudness", [0.03, 0.1, 0.3])
+def test_a_steady_voice_is_not_changed(loudness):
+    pieces = talk(*[loudness] * 3)
     np.testing.assert_allclose(evened(pieces)[1], np.concatenate([piece for piece, _ in pieces]), rtol=1e-3)
 
 
+def test_a_quiet_first_word_does_not_make_the_answer_quiet():
+    quiet_start = [
+        (piece * (0.3 if at < 1 else 1), RATE) for at, (piece, _) in enumerate(talk(0.1, 0.1, 0.1))
+    ]
+    assert evened(quiet_start)[0][-1] > 0.08
+
+
+def test_silence_at_the_start_does_not_matter():
+    np.testing.assert_allclose(evened(talk(0.001, 0, 0.2, 0.2, 0.2))[0], [0.001, 0, 0.2, 0.2, 0.2], rtol=0.03)
+
+
 def test_pauses_and_whispers_are_not_blown_up():
-    after, _ = evened(talk(voice.LOUDNESS, 0.001, 0.001, 0.001, voice.LOUDNESS, 0))
-    np.testing.assert_allclose(after, [voice.LOUDNESS, 0.001, 0.001, 0.001, voice.LOUDNESS, 0], rtol=0.01)
-    quiet, _ = evened(talk(*(voice.LOUDNESS * 10 ** (-second * 2 / 20) for second in range(14))))
-    assert quiet[-1] < voice.LOUDNESS * 10 ** (-26 / 20) * 4.4
+    levels = [0.1, 0.012, 0.012, 0.012, 0.1, 0]
+    np.testing.assert_allclose(evened(talk(*levels))[0], levels, rtol=0.01)
+    quiet, _ = evened(talk(*(0.1 * 10 ** (-second * 2 / 20) for second in range(14))))
+    assert quiet[-1] < 0.1 * 10 ** (-26 / 20) * 4.4
 
 
 def test_the_loudness_changes_without_jumps():
-    pieces = [(np.full(PIECE, loudness, np.float32), RATE) for loudness in (0.1, 0.05, 0.03, 0.1, 0.3, 0.1)]
+    pieces = [
+        (np.full(PIECE, loudness, np.float32), RATE) for loudness in [0.1] * 4 + [0.03, 0.03, 0.1, 0.3, 0.2]
+    ]
     gains = np.concatenate(
         [after / before for (after, _), (before, _) in zip(voice._even(iter(pieces)), pieces, strict=True)]
     )
@@ -75,15 +91,22 @@ def test_the_loudness_changes_without_jumps():
     assert np.abs(np.diff(gains)).max() < 0.001
 
 
-def test_a_loud_voice_is_turned_down():
-    after, _ = evened(talk(0.3, 0.3, 0.3, 0.3))
-    assert after[-1] < 0.11
+def test_a_loud_word_after_quiet_ones_is_not_cut_off():
+    _, sound = evened(talk(0.2, 0.2, *[0.05] * 6, 0.6, 0.6))
+    assert np.abs(sound).max() <= 0.96
+
+
+@pytest.mark.parametrize("samples", [0, 1, 1199, 1201])
+def test_a_tiny_last_piece_is_fine(samples):
+    last = np.full(samples, 0.1, np.float32)
+    ((sound, rate),) = voice._even(iter([(last, RATE)]))
+    np.testing.assert_allclose(sound, last)
 
 
 def test_every_answer_is_evened_from_the_start(monkeypatch):
     commands, events, played = queue.Queue(), queue.Queue(), []
     monkeypatch.setattr(voice, "_load", lambda *_: None)
-    monkeypatch.setattr(voice, "_say", lambda model, text, wav, wav_text: iter(talk(0.3, 0.3, 0.3)))
+    monkeypatch.setattr(voice, "_say", lambda model, text, wav, wav_text: iter(talk(0.3, 0.2, 0.1)))
     monkeypatch.setattr(voice, "_play", lambda chunks, events: played.append([chunk for chunk, _ in chunks]))
     for text in ("하나", "둘", None):
         commands.put(text)
@@ -91,4 +114,4 @@ def test_every_answer_is_evened_from_the_start(monkeypatch):
     first, second = (np.concatenate(chunks) for chunks in played)
     assert [events.get_nowait()[0] for _ in range(events.qsize())] == ["ready", "finished", "finished"]
     np.testing.assert_array_equal(first, second)
-    np.testing.assert_array_equal(first, evened(talk(0.3, 0.3, 0.3))[1])
+    np.testing.assert_array_equal(first, evened(talk(0.3, 0.2, 0.1))[1])
