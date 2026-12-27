@@ -5,8 +5,9 @@ import math
 import random
 import time
 import winreg
+from ctypes import wintypes
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
@@ -33,6 +34,7 @@ BLUSH = QColor(255, 150, 150, 120)
 EAR = QColor("#ffc9c2")
 
 SPI_GETSCREENREADER = 0x0046
+SW_SHOWNOACTIVATE = 4
 
 CALM_MS = 100  # Breathing and blinking only: the pet is on screen all day.
 LIVELY_MS = 33
@@ -62,13 +64,32 @@ def wants_less_motion() -> bool:
     return accessibility.motionPreference() == Qt.MotionPreference.ReducedMotion
 
 
-class PetWindow(QWidget):
+class DesktopWindow(QWidget):
+    """A see-through window that stays on the desktop.
+
+    "Show desktop" (Win+D) minimizes it too, and without a taskbar button nobody could bring it back.
+    """
+
+    def __init__(self, flags: Qt.WindowType) -> None:
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            QTimer.singleShot(0, self._come_back)
+
+    def _come_back(self) -> None:
+        # Unlike showNormal(), this never asks for the focus of the program in use.
+        ctypes.windll.user32.ShowWindow(wintypes.HWND(int(self.winId())), SW_SHOWNOACTIVATE)
+
+
+class PetWindow(DesktopWindow):
     moved = Signal()
     menu_wanted = Signal(QPoint)
 
     def __init__(self, name: str) -> None:
-        super().__init__(None, ON_TOP)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        super().__init__(ON_TOP)
         self.setWindowTitle(name)
         self.setAccessibleName(name)
         self.setFixedSize(190, 180)
@@ -220,7 +241,7 @@ MOOD_NAMES = {
 }
 
 
-class Bubble(QWidget):
+class Bubble(DesktopWindow):
     """Text above the pet. It keeps to the screen, so it moves below when there is no room above."""
 
     MARGIN = 18
@@ -228,8 +249,7 @@ class Bubble(QWidget):
     BAR = 10
 
     def __init__(self, pet: PetWindow) -> None:
-        super().__init__(None, ON_TOP | Qt.WindowType.WindowTransparentForInput)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        super().__init__(ON_TOP | Qt.WindowType.WindowTransparentForInput)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._pet = pet
         self._text = ""
