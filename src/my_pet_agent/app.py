@@ -6,7 +6,7 @@ import signal
 import sys
 import time
 from ctypes import wintypes
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
@@ -61,6 +61,7 @@ REMINDER_LINES = 5  # The bubble shows no more of them.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
 REMINDER_WAIT_SECONDS = 60  # The pet may still be getting ready. Later the bubble has to do.
+REMINDER_SOON = timedelta(minutes=1)  # First words this short before it would delay it or be cut off.
 # Said when Claude has no words for it, because the user counts on this one.
 TOO_LONG = {
     "game": {
@@ -465,7 +466,8 @@ class Pet(QObject):
     def _on_moment(self, moment: Moment) -> None:
         """Speak first, unless the pet is busy or told to rest, or has just had a conversation."""
         told = self._reminded and self.bubble.isVisible()  # The user may not have seen the reminder yet.
-        busy = self.state != "idle" or self._hearing or self._forget.isActive() or told
+        soon = self.reminders.is_due(datetime.now() + REMINDER_SOON)
+        busy = self.state != "idle" or self._hearing or self._forget.isActive() or told or soon
         if busy or not self._greeted or not self._may_listen():
             return
         self._moment = moment
@@ -582,7 +584,7 @@ class Pet(QObject):
             return
         if self._due_since is None:
             self._due_since = time.monotonic()
-        if self.state in ("thinking", "talking"):
+        if self.state in ("thinking", "talking") and not self._moment:  # The user waits for an answer.
             return
         if self.state == "open" and (self._hearing or self._greet.isActive()):
             return
@@ -591,6 +593,7 @@ class Pet(QObject):
         if not (speaks and hears) and time.monotonic() - self._due_since < REMINDER_WAIT_SECONDS:
             return
         if due := self.reminders.take_due(now):
+            self._drop_moment()  # Nobody waits for what it wanted to say first.
             self._remind(due, now)
 
     def _remind(self, due: list[Reminder], now: datetime) -> None:

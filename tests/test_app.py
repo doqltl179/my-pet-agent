@@ -1528,6 +1528,47 @@ def test_the_pet_speaks_first_and_hears_the_reply_without_its_name(pet, words):
     assert words.spoken == [CAME_BACK]
 
 
+@pytest.mark.parametrize("someone_speaks", [False, True])
+@pytest.mark.parametrize("moment", [CAME_BACK, LONG_GAME])
+def test_a_reminder_goes_before_what_the_pet_wanted_to_say_first(pet, words, notes, moment, someone_speaks):
+    pet.watcher.moment.emit(moment)
+    if someone_speaks:  # Then the words wait, but the reminder does not.
+        pet.ears.speaking.emit()
+        pet.brain.answered.emit("왔구나!")
+    set_reminder(pet, minutes=0)
+    conversations = pet.brain.started
+    pet._look_for_reminders()
+    assert pet.voice.said == ["약 먹자!"]
+    assert pet.brain.started == conversations + 1  # An answer that is on its way does not come any more.
+    pet.ears.quiet.emit()
+    assert (pet.voice.said, words.taken, words.spoken) == (["약 먹자!"], [], [])  # It may come again.
+
+
+def test_first_words_do_not_stop_for_a_reminder_that_is_too_late(pet, words, notes):
+    set_reminder(pet, minutes=-120, repeat="30m")
+    pet.reminders.is_due, is_due = lambda _: False, pet.reminders.is_due
+    pet.watcher.moment.emit(CAME_BACK)
+    pet.reminders.is_due = is_due
+    pet._look_for_reminders()
+    pet.brain.answered.emit("왔구나!")
+    assert (notes, pet.voice.said) == ([], ["왔구나!"])
+
+
+def test_a_reminder_does_not_cut_first_words_off(pet, words, notes):
+    pet.watcher.moment.emit(CAME_BACK)
+    pet.brain.answered.emit("왔구나!")
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    assert (pet.voice.said, words.spoken) == (["왔구나!"], [CAME_BACK])
+
+
+@pytest.mark.parametrize(("minutes", "asked"), [(0, 0), (0.9, 0), (1.1, 1)])
+def test_the_pet_does_not_speak_first_shortly_before_a_reminder(pet, words, minutes, asked):
+    set_reminder(pet, minutes=minutes)
+    pet.watcher.moment.emit(CAME_BACK)
+    assert len(pet.brain.asked) == asked
+
+
 def test_nobody_notices_when_claude_has_nothing_to_say(pet, words):
     before, conversations = pet.bubble.text, pet.brain.started
     pet.watcher.moment.emit(CAME_BACK)
