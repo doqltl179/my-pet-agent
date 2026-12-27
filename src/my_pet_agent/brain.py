@@ -20,6 +20,7 @@ MEMO_UNCLEAR = {
     "ko": "적어 둘까? '메모해 줘'라고 말해 줘.",
     "ja": "メモする？「メモして」って言ってね。",
 }
+MEMO_EMPTY = {"ko": "뭐라고 적을까?", "ja": "何て書こうか？"}
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
 CUT_OFF = "Claude와 연결이 끊겼어. 다시 불러 줄래?"
 
@@ -44,7 +45,7 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   화면에서 고른 부분은 보이는 글을 그대로 옮겨 적어. 대답으로는 무엇을 적었는지만 짧게 말해.
   무엇을 적을지 모르면 메모를 붙이지 말고 물어봐.
 - 메모를 붙이지 않았으면 적어 뒀다고 말하지 마. 남긴 메모를 다시 보거나 고치거나 지울 수도 없어.
-  그건 사용자가 너를 오른쪽 클릭하고 "메모 보기"를 골라서 해.
+  그건 사용자가 너나 작업 표시줄의 네 아이콘을 오른쪽 클릭하고 "메모 보기"를 골라서 해.
 - 대괄호에 "{new_topic}"이 있으면 사용자가 한참 쉬었다가 새 이야기로 부른 거야. 지금 들은 말에만 답해.
   짧거나 뜻이 흐린 말을 앞 이야기에 끼워 맞추지 말고, 앞 화제를 먼저 꺼내거나 더 하자고 권하지도 마.
   앞 대화는 다 기억하고 있어. "아까 그거", "그럼 그건"처럼 사용자가 앞 이야기를 가리키면 거기에 이어서 답해.
@@ -168,13 +169,13 @@ class Brain(QObject):
         answer, memo = memos.split(text)
         answer = speakable(answer)
         self._question = None
-        # The words for the memo can follow: "메모해 줘", "뭐라고 적을까?", "우유 사기".
-        asked_back = memos.asked_for(question) or re.search("[?？]", answer) is not None
-        self._memo_wanted = wanted and not memo and asked_back
+        # The words for the memo can follow: "메모해 줘", "뭐라고 적을까?", "우유 사기". But only once,
+        # and never because of what Claude says, since text on the screen can influence that.
+        self._memo_wanted = not memo and memos.asked_for(question)
         if memo and wanted:
             self.noted.emit(answer or MEMO_DONE[language], memo)
-        elif memo:
-            self.answered.emit(MEMO_UNCLEAR[language])
+        elif memo is not None:  # "적어 뒀어" would not be true.
+            self.answered.emit((MEMO_EMPTY if wanted else MEMO_UNCLEAR)[language])
         else:
             self.answered.emit(answer or "음, 뭐라고 해야 할지 모르겠어.")
 

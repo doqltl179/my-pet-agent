@@ -12,7 +12,7 @@ from my_pet_agent import eyes, memos, models, settings
 from my_pet_agent.brain import Brain
 from my_pet_agent.call import NAME, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
-from my_pet_agent.pet_window import Bubble, PetWindow, screen_reader_running
+from my_pet_agent.pet_window import Bubble, PetWindow, announce, screen_reader_running
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.worker import Worker
@@ -24,6 +24,7 @@ LOOKING = {"ko": "화면을 보고 있어…", "ja": "画面を見てるよ…"}
 MEMO = {"ko": "메모", "ja": "メモ"}
 MEMO_FAILED = {"ko": "메모를 저장하지 못했어.", "ja": "メモを保存できなかったよ。"}
 MEMO_LINES, MEMO_LETTERS = 8, 200  # The bubble shows the start of a longer memo.
+MEMO_GOES_ON = {"ko": "… 나머지는 '메모 보기'에 있어.", "ja": "… 続きは「메모 보기」にあるよ。"}
 GETTING_READY = "준비하는 중이야. 잠깐만 기다려 줘."
 VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
@@ -308,7 +309,7 @@ class Pet(QObject):
             self._reply(MEMO_FAILED[language], f"\n\n{problem.strerror or problem}")
             return
         start = "\n".join(memo.splitlines()[:MEMO_LINES])[:MEMO_LETTERS].rstrip()
-        self._reply(text, f"\n\n{MEMO[language]}: {start}{'' if start == memo else '…'}")
+        self._reply(text, f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}")
 
     def _reply(self, text: str, memo: str = "") -> None:
         self._talk_on.stop()
@@ -343,7 +344,9 @@ class Pet(QObject):
             shown = self._answer + self._memo
             reading = reading_seconds(shown) if self._memo else 0  # The voice did not read the memo.
             if self.bubble.text == shown:
-                self.bubble.say(shown, max(reading, TALK_ON_MS / 1000), aloud=not self._memo)
+                self.bubble.say(shown, max(reading, TALK_ON_MS / 1000), aloud=True)
+                if self._memo:
+                    announce(self.bubble, self._memo.strip())
             wait = int(reading * 1000) if screen_reader_running() else 0
             self._listen_again.start(max(wait, ECHO_MS))
         elif name == "failed":

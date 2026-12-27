@@ -338,7 +338,7 @@ MOOD_NAMES = {
 
 
 class Bubble(DesktopWindow):
-    """Text above the pet. It keeps to the screen, so it moves below when there is no room above."""
+    """Text above the pet. It stays on the screen: without room above it moves below or gets wider."""
 
     MARGIN = 18
     TAIL = 12
@@ -390,17 +390,21 @@ class Bubble(DesktopWindow):
 
     def _place(self) -> None:
         self.setFont(self._font)
-        box = self.fontMetrics().boundingRect(0, 0, self._room, 2000, int(WRAPPED), self._text)
-        width = max(90, box.width() + 2 * self.MARGIN + 4)
-        height = box.height() + 2 * (self.MARGIN - 6) + self.TAIL + self._bar_room()
         pet = self._pet.geometry()
         area = (QGuiApplication.screenAt(pet.center()) or QGuiApplication.primaryScreen()).availableGeometry()
+        for wider in (1, 1.5, 2, 3):
+            room = min(int(self._room * wider), area.width() - 2 * self.MARGIN - 12)
+            box = self.fontMetrics().boundingRect(0, 0, room, 2000, int(WRAPPED), self._text)
+            width = max(90, box.width() + 2 * self.MARGIN + 4)
+            height = box.height() + 2 * (self.MARGIN - 6) + self.TAIL + self._bar_room()
+            above, below = pet.top() - height + 28, pet.bottom() + 2  # The room above the ears is for hops.
+            if above >= area.top() or below + height <= area.bottom():
+                break
         left = pet.center().x() - width // 2
         left = max(area.left() + 4, min(left, area.right() - width - 4))
-        top = pet.top() - height + 28  # The room above the ears is for hops.
-        self._below = top < area.top()
-        if self._below:
-            top = pet.bottom() + 2
+        self._below = above < area.top()
+        # Covering the pet is better than words outside the screen.
+        top = max(area.top(), min(below, area.bottom() - height)) if self._below else above
         self.setGeometry(left, top, width, height)
         self.update()
 

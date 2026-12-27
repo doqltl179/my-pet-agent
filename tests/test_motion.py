@@ -5,7 +5,7 @@ import math
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QFont, QGuiApplication, QImage
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import pet_window
@@ -99,6 +99,21 @@ def test_the_bubble_stays_clear_of_the_pet(pet):
     bubble = Bubble(pet)
     bubble.say("안녕")
     assert bubble.geometry().bottom() <= pet.geometry().top() + top
+
+
+@pytest.mark.parametrize("scale", [1, 1.5, 2.25])
+@pytest.mark.parametrize("place", ["corner", "middle", "top"])
+def test_a_long_bubble_stays_on_the_screen(pet, monkeypatch, scale, place):
+    area = QGuiApplication.primaryScreen().availableGeometry()
+    pet.move_to_corner()
+    if place != "corner":
+        pet.move(area.center() if place == "middle" else area.topLeft())
+    monkeypatch.setattr(QApplication, "font", lambda: QFont("Malgun Gothic", round(9 * scale)))
+    bubble = Bubble(pet)
+    bubble.say("응!\n\n메모: " + "\n".join(["가나다라 마바사 아자차카 타파하 가나다라"] * 8))
+    assert area.contains(bubble.geometry())
+    if place == "corner":  # There it has room to get wider instead of covering the pet.
+        assert bubble.geometry().bottom() <= pet.geometry().top() + 28
 
 
 def test_the_pet_bounces_to_its_voice():

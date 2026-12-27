@@ -581,8 +581,8 @@ def test_a_long_memo_is_saved_whole_but_shown_in_part(pet, tmp_path, memo):
     pet.ears.heard.emit("모모야, 이거 메모해 줘", "ko")
     pet.brain.noted.emit("응!", memo)
     pet.voice.event.emit("started", None)
-    assert pet.bubble.text.endswith("가…")
-    assert len(pet.bubble.text) < 220 and pet.bubble.text.count("\n") < 12
+    assert pet.bubble.text.endswith("가" + app.MEMO_GOES_ON["ko"])
+    assert len(pet.bubble.text) < 240 and pet.bubble.text.count("\n") < 12
     (file,) = (tmp_path / "memos").iterdir()
     assert file.read_text(encoding="utf-8") == memo + "\n"
 
@@ -598,12 +598,15 @@ def test_the_pet_admits_that_a_memo_was_not_saved(pet, tmp_path):
 
 
 def test_the_pet_listens_again_after_a_screen_reader_read_the_memo(pet, monkeypatch):
+    told = []
+    monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
     monkeypatch.setattr(app, "screen_reader_running", lambda: True)
     pet.ears.heard.emit("모모야, 이거 메모해 줘", "ko")
     pet.brain.noted.emit("응!", "가" * 80)
     pet.voice.event.emit("started", None)
     pet.voice.event.emit("finished", None)
     assert pet._listen_again.interval() >= 10_000
+    assert told == [f"메모: {'가' * 80}"]  # Without the answer, which the voice has read.
 
 
 def test_the_menu_opens_the_memos(pet, monkeypatch, tmp_path):
