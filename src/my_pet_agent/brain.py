@@ -5,6 +5,7 @@ import re
 import threading
 from dataclasses import dataclass, replace
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -20,6 +21,8 @@ ANSWER_IN = {"ko": "한국어로 답하기", "ja": "日本語で答える"}
 NO_PICTURE = "지금은 화면을 못 봐"  # Worded so that it sounds right even when the pet repeats it.
 MEMO_DONE = {"ko": "응, 적어 뒀어!", "ja": "うん、メモしたよ！"}
 MEMO_EMPTY = {"ko": "뭐라고 적을까?", "ja": "何て書こうか？"}
+CHANGES = Path(__file__).with_name("CHANGELOG.md")
+CHANGES_TOLD = 12  # The latest ones. The prompt goes out with every question.
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
 LOOK = re.compile("<[ /]*look[ /]*>", re.IGNORECASE)  # Claude answers this when it needs to see the screen.
 NOT_NOW = "지금은 쓸 수 없어. 아는 만큼만 말해."
@@ -71,6 +74,15 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
 - 대괄호에 "{new_topic}"이 있으면 사용자가 한참 쉬었다가 새 이야기로 부른 거야. 지금 들은 말에만 답해.
   짧거나 뜻이 흐린 말을 앞 이야기에 끼워 맞추지 말고, 앞 화제를 먼저 꺼내거나 더 하자고 권하지도 마.
   앞 대화는 다 기억하고 있어. "아까 그거", "그럼 그건"처럼 사용자가 앞 이야기를 가리키면 거기에 이어서 답해.
+- 네가 할 수 있는 일은 한국어와 일본어로 이야기하기, 화면 보고 답하기, 웹에서 찾아보기, 메모 남기기야.
+  이름과 목소리와 대화 언어는 사용자가 너나 네 아이콘을 오른쪽 클릭하고 "설정"을 골라서 바꿔.
+- 너에게 최근에 바뀐 점은 아래와 같아. 새것이 위에 있어.
+{changes}
+  뭐가 업데이트되거나 바뀌거나 새로 생겼는지 물으면, 다른 프로그램 이름을 대지 않는 한 네 이야기야.
+  찾아보지 말고 여기 위에서부터 두세 가지만 쉬운 말로 짧게 말해. 남은 것이 있으면 더 있다고 하고,
+  더 말해 달라면 아직 말하지 않은 것을 이어서 말해.
+  여기에 없는 것을 물으면 바뀌었다는 말은 못 들었다고 해. 개발자나 다른 사람에게 물어보라고 하지 마.
+  묻지 않으면 바뀐 점을 먼저 꺼내지 마.
 - 너는 아직 사용 기록을 볼 수 없고, 앱을 켜거나 알림을 맞출 수도 없어.
   할 수 있는 척하거나 모르는 것을 지어내지 마.
 - 대괄호 안의 말은 참고용이야. 물어볼 때만, 대괄호를 옮기지 말고 네 말로 말해.
@@ -119,7 +131,11 @@ class Brain(QObject):
     def rename(self, names: dict[str, str]) -> None:
         """Call the pet this in the next conversation."""
         self._prompt = PROMPT.format(
-            name=names["ko"], japanese=names["ja"], no_picture=NO_PICTURE, new_topic=NEW_TOPIC
+            name=names["ko"],
+            japanese=names["ja"],
+            no_picture=NO_PICTURE,
+            new_topic=NEW_TOPIC,
+            changes=latest_changes(),
         )
 
     def start(self) -> None:
@@ -254,6 +270,11 @@ class Brain(QObject):
         self.close()
         if asked:
             self.failed.emit(reason)
+
+
+def latest_changes() -> str:
+    lines = CHANGES.read_text(encoding="utf-8").splitlines()
+    return "\n".join([f"  {line}" for line in lines if line.startswith("- ")][:CHANGES_TOLD])
 
 
 def _messages(question: Question) -> str:

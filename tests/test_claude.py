@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -349,3 +350,20 @@ def test_claude_learns_both_names(monkeypatch):
     assert "모모" in prompts[0] and "モモ" in prompts[0]
     assert "초코" in prompts[1] and "チョコ" in prompts[1]
     assert "모모" not in prompts[1] and "モモ" not in prompts[1]
+
+
+def test_claude_learns_the_latest_changes_but_not_all_of_them(monkeypatch, tmp_path):
+    changes = tmp_path / "CHANGELOG.md"
+    lines = [f"- 2027-01-{day}: {day}번째 기능 {{새것}}" for day in range(30, 10, -1)]
+    changes.write_text("\n".join(["# 바뀐 점", "", "설명", "", *lines]), encoding="utf-8")
+    monkeypatch.setattr(brain_module, "CHANGES", changes)
+    told = [line.strip() for line in Brain(settings.NAMES)._prompt.splitlines() if "번째 기능" in line]
+    assert told == lines[: brain_module.CHANGES_TOLD]
+
+
+def test_the_changes_are_dated_with_the_newest_first():
+    """The pet tells the first ones as its news, so an entry in the wrong place would never be told."""
+    changes = brain_module.latest_changes().splitlines()
+    dates = [re.fullmatch(r"  - (\d{4}-\d\d-\d\d): .{5,100}", change)[1] for change in changes]
+    assert dates
+    assert dates == sorted(dates, reverse=True)
