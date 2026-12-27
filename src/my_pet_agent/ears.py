@@ -62,6 +62,8 @@ class Listener:
             result = _recognize(self._japanese, sound)
             # Its spaces fall in the middle of words, and it writes a short "うん" in Chinese.
             text = re.sub(r"\s+", "", result.text).replace("嗯", "うん")
+            if not re.search(r"\w", text):  # It writes "." for a cough.
+                text = ""
             if not self._korean:
                 return text, "ja"
             language = spoken_language(result.lang.strip("<|>"), text, so_far)

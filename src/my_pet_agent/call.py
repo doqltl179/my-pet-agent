@@ -5,8 +5,9 @@ import re
 NAME = "모모"
 NAME_IN_JAPANESE = "もも"
 
-# Letters allowed first: "야 모모야" and "저기 모모야", but not a name in the middle of a story.
-BEFORE_NAME = 2
+# Two letters may come first: "야 모모야" and "저기 모모야", but not a name in the middle of a story.
+# "もも" needs a clear start, because it also appears by chance: "でももう遅いよ" and "これももらっていい？".
+CALL_AT_THE_START = f"(?:.{{0,2}}(?:{NAME}|{NAME_IN_JAPANESE}ちゃん)|(?:ねえ)*{NAME_IN_JAPANESE})"
 CALL = f"(?:{NAME}[야아]?|{NAME_IN_JAPANESE}(?:ちゃん|や)?)"
 KATAKANA_TO_HIRAGANA = {ord(letter): ord(letter) - 0x60 for letter in map(chr, range(0x30A1, 0x30F7))}
 # Shorter sentences sound alike in both languages: "모모!" and "モモ！", or "응" and "うん".
@@ -30,15 +31,13 @@ def spoken_language(guess: str, text: str, so_far: str) -> str:
 def _letters(text: str) -> str:
     letters = "".join(letter for letter in text.lower() if letter.isalnum()).translate(KATAKANA_TO_HIRAGANA)
     # The recognizer may write the name as "peach", "peach too" or in English.
-    return re.sub("^((?:ねえ)*)(?:桃も?(?![がをの])|momo)", rf"\1{NAME_IN_JAPANESE}", letters)
+    return re.sub("^((?:ねえ)*)(?:桃も?(?![がをの太])|momo)", rf"\1{NAME_IN_JAPANESE}", letters)
 
 
 def is_call(text: str) -> bool:
     """True when the sentence starts with the name or ends by calling it."""
     letters = _letters(text)
-    return re.match(f"(?:.{{0,{BEFORE_NAME}}}|(?:ねえ)+){CALL}", letters) is not None or (
-        re.search(f"{CALL}$", letters) is not None
-    )
+    return re.match(CALL_AT_THE_START, letters) is not None or re.search(f"{CALL}$", letters) is not None
 
 
 def is_only_name(text: str) -> bool:

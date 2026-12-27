@@ -5,7 +5,7 @@ from pathlib import Path
 
 import sounddevice
 import soundfile
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -38,7 +39,6 @@ class SettingsWindow(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("펫 설정")
-        self.setMinimumWidth(460)
         self._draft = Path(tempfile.gettempdir()) / "my-pet-agent-draft.wav"
         self._described = ""
         self._designer = Worker()
@@ -50,7 +50,9 @@ class SettingsWindow(QWidget):
         talk = QGroupBox("대화 언어")
         form = QFormLayout(talk)
         form.addRow("듣고 말하는 언어", self._language)
-        form.addRow(QLabel("창을 닫으면 바뀝니다."))
+        when = "창을 닫으면 바뀝니다."
+        self._language.setAccessibleDescription(when)
+        form.addRow(QLabel(when))
 
         self._voices = QComboBox()
         self._listen = QPushButton("들어보기")
@@ -75,7 +77,6 @@ class SettingsWindow(QWidget):
         self._status.setWordWrap(True)
         self._loading = QProgressBar()
         self._loading.setAccessibleName("모델 내려받기")
-        self._loading.hide()
         create = QGroupBox("새 목소리 만들기")
         form = QFormLayout(create)
         form.addRow("어떤 목소리인가요?", self._description)
@@ -89,11 +90,26 @@ class SettingsWindow(QWidget):
         form.addRow(self._status)
         form.addRow(self._loading)
 
-        layout = QVBoxLayout(self)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.addWidget(QLabel("이 창이 열려 있는 동안 펫은 듣지 않습니다."))
         layout.addWidget(talk)
         layout.addWidget(choose)
         layout.addWidget(create)
-        layout.addWidget(QLabel("이 창이 열려 있는 동안 펫은 듣지 않습니다."))
+        # With large text the window can be taller than the screen.
+        self._scroll = QScrollArea()
+        self._scroll.setWidget(content)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        whole = QVBoxLayout(self)
+        whole.setContentsMargins(0, 0, 0, 0)
+        whole.addWidget(self._scroll)
+        bar = self._scroll.verticalScrollBar().sizeHint().width()
+        self.setMinimumWidth(max(460, content.minimumSizeHint().width() + bar))
+        # The download bar is not hidden yet, so there will be room for it.
+        room = self.screen().availableGeometry().height() - 60  # The title bar needs some, too.
+        self.resize(self.minimumWidth(), min(room, layout.totalHeightForWidth(self.minimumWidth())))
 
         self._language.activated.connect(lambda: settings.choose_language(self._language.currentData()))
         self._listen.clicked.connect(lambda: self._play(settings.voices()[self._voices.currentText()].wav))
@@ -133,6 +149,7 @@ class SettingsWindow(QWidget):
 
     def _tell(self, text: str) -> None:
         self._status.setText(text)
+        self._scroll.ensureWidgetVisible(self._status)
         announce(self, text)
 
     def _play(self, wav: Path) -> None:
