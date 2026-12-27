@@ -1,0 +1,93 @@
+"""The Claude Code the user signed in to. Requests use their subscription, never an API key."""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from my_pet_agent.settings import HOME
+
+MODEL = "haiku"
+MISSING = "Claude Code가 없어서 대답을 못 해. 설치하고 로그인한 뒤 나를 다시 켜 줘."
+SIGN_IN_HELP = "터미널에서 claude auth login 으로 로그인한 뒤 다시 불러 줘."
+
+
+def subscription_only(environment) -> dict[str, str]:
+    """Drop every variable that would send the request to an API key or a cloud account, not the plan."""
+    return {
+        key: value
+        for key, value in environment.items()
+        if not key.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))
+    }
+
+
+def sign_in_problem() -> str | None:
+    """What to tell the user when Claude Code is not signed in with a subscription."""
+    if shutil.which("claude") is None:
+        return MISSING
+    try:
+        about = json.loads(subprocess.run([shutil.which("claude"), "auth", "status"], **_quiet(30)).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return f"Claude 로그인을 확인하지 못했어. {SIGN_IN_HELP}"
+    if not about.get("loggedIn"):
+        return f"Claude에 로그인되어 있지 않아. {SIGN_IN_HELP}"
+    if about.get("authMethod") != "claude.ai":
+        return f"구독이 아닌 계정으로 로그인되어 있어. {SIGN_IN_HELP}"
+    return None
+
+
+def open_chat(prompt: str) -> subprocess.Popen:
+    """Start a conversation that takes and gives one JSON message per line."""
+    return subprocess.Popen(
+        [
+            *_command(prompt, "chat"),
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+        cwd=HOME,
+        env=subscription_only(os.environ),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
+def ask_once(prompt: str, text: str) -> str:
+    done = subprocess.run([*_command(prompt, "once"), "--output-format", "json"], input=text, **_quiet(60))
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        raise RuntimeError("Claude가 대답하지 않았습니다.") from None
+    if answer.get("is_error"):
+        raise RuntimeError(f"Claude가 대답하지 못했습니다. {answer.get('result') or ''}".strip())
+    return answer["result"].strip()
+
+
+def _command(prompt: str, use: str) -> list[str]:
+    program = shutil.which("claude")
+    if program is None:
+        raise RuntimeError(MISSING)
+    HOME.mkdir(parents=True, exist_ok=True)
+    file: Path = HOME / f"prompt-{use}.txt"
+    file.write_text(prompt, encoding="utf-8")
+    return [
+        *(program, "-p", "--model", MODEL, "--effort", "low", "--system-prompt-file", str(file)),
+        *("--setting-sources", "", "--no-session-persistence"),
+        *("--tools", "", "--strict-mcp-config", "--disable-slash-commands"),
+    ]
+
+
+def _quiet(timeout: int) -> dict:
+    return {
+        "env": subscription_only(os.environ),
+        "capture_output": True,
+        "encoding": "utf-8",
+        "creationflags": subprocess.CREATE_NO_WINDOW,
+        "timeout": timeout,
+    }
