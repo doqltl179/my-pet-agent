@@ -5,11 +5,13 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from my_pet_agent.settings import HOME
 
 MODEL = "haiku"
+MODEL_FOR_PICTURES = "sonnet"  # Haiku misread Korean screens when it had to answer in Japanese.
 MISSING = "Claude Code가 없어서 대답을 못 해. 설치하고 로그인한 뒤 나를 다시 켜 줘."
 SIGN_IN_HELP = "터미널에서 claude auth login 으로 로그인한 뒤 다시 불러 줘."
 
@@ -63,10 +65,15 @@ def open_chat(prompt: str) -> subprocess.Popen:
 
 
 def close_chat(chat: subprocess.Popen) -> None:
-    """End a conversation. Closing its input also ends a Claude Code that runs behind a .cmd launcher."""
-    with contextlib.suppress(OSError):
-        chat.stdin.close()
+    """End a conversation without waiting for it."""
     chat.kill()
+    threading.Thread(target=_close_input, args=(chat,), daemon=True).start()
+
+
+def _close_input(chat: subprocess.Popen) -> None:
+    """This ends a Claude Code that runs behind a .cmd launcher, but first waits for a picture on its way."""
+    with contextlib.suppress(OSError, ValueError):
+        chat.stdin.close()
 
 
 def ask_once(prompt: str, text: str) -> str:

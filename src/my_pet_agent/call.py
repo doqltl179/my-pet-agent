@@ -20,7 +20,7 @@ def is_japanese(text: str) -> bool:
 
 def spoken_language(guess: str, text: str, so_far: str) -> str:
     """Correct the recognizer's guess ("ko", "ja" or another language) for a sentence in a conversation."""
-    letters = _letters(text)
+    letters = plain_letters(text)
     if guess == "ko" or re.search("[가-힣]", letters) or re.fullmatch(f"(?:{NAME_IN_JAPANESE}や)+", letters):
         return "ko"
     if guess == "ja" and (len(letters) >= TELLING_LETTERS or letters.startswith("ねえ")):
@@ -28,7 +28,8 @@ def spoken_language(guess: str, text: str, so_far: str) -> str:
     return so_far
 
 
-def _letters(text: str) -> str:
+def plain_letters(text: str) -> str:
+    """Only letters and digits, katakana as hiragana, and the name in one spelling."""
     letters = "".join(letter for letter in text.lower() if letter.isalnum()).translate(KATAKANA_TO_HIRAGANA)
     # The recognizer may write the name as "peach", "peach too" or in English.
     return re.sub("^((?:ねえ)*)(?:桃も?(?![がをの太])|momo)", rf"\1{NAME_IN_JAPANESE}", letters)
@@ -36,9 +37,9 @@ def _letters(text: str) -> str:
 
 def is_call(text: str) -> bool:
     """True when the sentence starts with the name or ends by calling it."""
-    letters = _letters(text)
+    letters = plain_letters(text)
     return re.match(CALL_AT_THE_START, letters) is not None or re.search(f"{CALL}$", letters) is not None
 
 
 def is_only_name(text: str) -> bool:
-    return re.fullmatch(f"(?:{CALL}|ねえ(?={CALL}))+", _letters(text)) is not None
+    return re.fullmatch(f"(?:{CALL}|ねえ(?={CALL}))+", plain_letters(text)) is not None

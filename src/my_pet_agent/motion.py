@@ -47,6 +47,15 @@ def goal(mood: str, seconds: float, level: float) -> Pose:
         return Pose(
             tilt=8 * side, left_ear=26 - 9 * side, right_ear=26 + 9 * side, look_x=2.5 * side, look_y=-4
         )
+    if mood == "looking":  # It stretches to see better, and the eyes go over the screen.
+        return Pose(
+            tilt=2 * math.sin(1.2 * seconds),
+            stretch=0.03,
+            left_ear=14,
+            right_ear=14,
+            look_x=5 * math.sin(2.4 * seconds),
+            look_y=-2,
+        )
     if mood == "talking":
         sway = 2.5 * math.sin(3 * seconds)
         ears = 16 + 12 * level
@@ -56,7 +65,7 @@ def goal(mood: str, seconds: float, level: float) -> Pose:
 
 def still(mood: str) -> Pose:
     """The pose for people who want less motion: ears and eyes tell the mood, the body stays put."""
-    return replace(goal(mood, 0, 0), tilt=0)
+    return replace(goal(mood, 0, 0), tilt=0, stretch=0)
 
 
 class Motion:
