@@ -72,6 +72,7 @@ class Pet(QObject):
         self.ears.failed.connect(self._on_ears_failed)
         self.brain.answered.connect(self._on_answered)
         self.brain.failed.connect(self._on_brain_failed)
+        self.brain.locked_out.connect(self._on_brain_locked_out)
         self.voice.event.connect(self._on_voice)
         self.settings.opened.connect(self._stop_conversation)
         self.settings.closed.connect(self._on_settings_closed)
@@ -298,8 +299,11 @@ class Pet(QObject):
                 self.bubble.say(problem, reading_seconds(problem))
             self._say_hello()
 
-    def _on_brain_failed(self, reason: str) -> None:
+    def _on_brain_locked_out(self, reason: str) -> None:
         self._brain_problem = reason
+        self._on_brain_failed(reason)
+
+    def _on_brain_failed(self, reason: str) -> None:
         self._rest()
         self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 

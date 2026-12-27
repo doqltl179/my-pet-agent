@@ -28,7 +28,8 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
 
 class Brain(QObject):
     answered = Signal(str)
-    failed = Signal(str)
+    failed = Signal(str)  # This question got no answer, but the next one may.
+    locked_out = Signal(str)  # Claude cannot be asked until the user does something.
     _opened = Signal(object, object)
     _refused = Signal(object, str)
     _replied = Signal(object, str)
@@ -111,7 +112,7 @@ class Brain(QObject):
     def _on_refused(self, chat, reason: str) -> None:
         if chat is self._chat:
             self.close()
-            self.failed.emit(reason)
+            self.locked_out.emit(reason)
 
     def _on_replied(self, chat, text: str) -> None:
         if chat is self._chat:

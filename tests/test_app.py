@@ -33,7 +33,7 @@ class FakeEars(QObject):
 
 
 class FakeBrain(QObject):
-    answered, failed = Signal(str), Signal(str)
+    answered, failed, locked_out = Signal(str), Signal(str), Signal(str)
 
     def __init__(self, name):
         super().__init__()
@@ -249,14 +249,14 @@ def test_getting_ready_does_not_interrupt_a_conversation(pet):
 
 def test_a_sign_in_problem_replaces_the_welcome(pet):
     pet._greeted = False
-    pet.brain.failed.emit("로그인되어 있지 않아.")
+    pet.brain.locked_out.emit("로그인되어 있지 않아.")
     pet.voice.event.emit("ready", None)
     assert pet.bubble.text == "로그인되어 있지 않아."
 
 
 def test_an_old_sign_in_problem_is_forgotten_after_an_answer(pet):
     pet._greeted = False
-    pet.brain.failed.emit("로그인되어 있지 않아.")
+    pet.brain.locked_out.emit("로그인되어 있지 않아.")
     test_a_call_is_answered_with_voice_and_bubble(pet)
     finish(pet._talk_on)
     pet.voice.event.emit("ready", None)
@@ -306,7 +306,7 @@ def test_downloading_does_not_cut_an_answer_short(new_pet):
 
 
 def test_downloading_does_not_hide_a_sign_in_problem(new_pet):
-    new_pet.brain.failed.emit("로그인이 필요해.")
+    new_pet.brain.locked_out.emit("로그인이 필요해.")
     new_pet.voice.event.emit("loading", (1e9, 2e9))
     assert new_pet.bubble.text == "로그인이 필요해."
 
@@ -452,11 +452,21 @@ def test_the_new_language_is_told_after_the_settings_are_closed_again(pet, monke
 
 
 def test_the_pet_does_not_ask_to_be_called_while_claude_is_signed_out(pet):
-    pet.brain.failed.emit("Claude에 로그인해 줘.")
+    pet.brain.locked_out.emit("Claude에 로그인해 줘.")
     pet._listening.trigger()
     pet._listening.trigger()
     pet.ears.ready.emit()
     assert pet.bubble.text == "Claude에 로그인해 줘."
+
+
+def test_an_answer_that_once_failed_does_not_replace_later_news(pet):
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    pet.brain.failed.emit("대답이 너무 오래 걸려.")
+    pet.bubble.hide()
+    pet._listening.trigger()
+    pet._listening.trigger()
+    pet.ears.ready.emit()
+    assert "불러 줘" in pet.bubble.text
 
 
 def test_a_new_language_does_not_hide_an_answer(pet):
