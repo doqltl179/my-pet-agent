@@ -17,11 +17,13 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPolygonF,
     QRadialGradient,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
 from my_pet_agent.call import is_japanese
+from my_pet_agent.motion import NOD_SECONDS, Motion, Pose, nod, still
 
 ON_TOP = (
     Qt.WindowType.FramelessWindowHint
@@ -40,6 +42,7 @@ SW_SHOWNOACTIVATE = 4
 
 CALM_MS = 100  # Breathing and blinking only: the pet is on screen all day.
 LIVELY_MS = 33
+DOZE_SECONDS = 3 * 60
 
 
 def announce(widget: QWidget, text: str) -> None:
@@ -95,9 +98,11 @@ class PetWindow(DesktopWindow):
         super().__init__(ON_TOP)
         self.setWindowTitle(name)
         self.setAccessibleName(name)
-        self.setFixedSize(190, 180)
+        self.setFixedSize(190, 194)
         self._mood = "sleeping"
+        self._mood_began = time.monotonic()
         self._mouth = 0.0
+        self._motion = Motion()
         self._grabbed_at = None
         self._blink_at = time.monotonic() + 3
         self._clock = QTimer(self, interval=CALM_MS)
@@ -105,12 +110,18 @@ class PetWindow(DesktopWindow):
         self._clock.start()
 
     def set_mood(self, mood: str) -> None:
-        """One of sleeping, resting, idle, listening, thinking, talking."""
+        """One of sleeping, resting, idle, listening, thinking, talking. Long idleness turns into dozing."""
+        if mood != self._mood:
+            self._mood_began = time.monotonic()
         self._mood = mood
         self._mouth = 0.0
-        self._clock.setInterval(LIVELY_MS if mood in LIVELY else CALM_MS)
+        self._clock.setInterval(LIVELY_MS)  # A later tick slows it down when nothing moves much.
         self.setAccessibleDescription(MOOD_NAMES[mood])
         self.update()
+
+    def hop(self) -> None:
+        self._motion.hop(time.monotonic())
+        self._clock.setInterval(LIVELY_MS)
 
     def set_mouth(self, level: float) -> None:
         self._mouth = level
@@ -138,32 +149,67 @@ class PetWindow(DesktopWindow):
         now = time.monotonic()
         if now > self._blink_at + 0.15:
             self._blink_at = now + random.uniform(2.5, 6)
+        if self._mood == "idle" and now - self._mood_began > DOZE_SECONDS:
+            self.set_mood("dozing")
+        changing = self._motion.hopping(now) or now - self._mood_began < 1
+        lively = changing or self._mood in LIVELY
+        self._clock.setInterval(LIVELY_MS if lively and not wants_less_motion() else CALM_MS)
         self.update()
 
     def paintEvent(self, _event) -> None:
         now = time.monotonic()
-        still = wants_less_motion()
-        breath = 0 if still else math.sin(now * (3.2 if self._mood in LIVELY else 1.6))
+        if wants_less_motion():
+            now, pose = 0, still(self._mood)
+        else:
+            pose = self._motion.step(self._mood, now, self._mouth, 3.2 if self._mood in LIVELY else 1.6)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.translate(95, 104)
+        painter.translate(95, 118)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(60, 40, 50, 40))
-        painter.drawEllipse(QPointF(0, 62), 48, 7)
-        painter.translate(0, 62)
-        painter.scale(1 - breath * 0.012, 1 + breath * 0.018)
+        painter.drawEllipse(QPointF(0, 62), 48 - pose.lift, 7 - pose.lift / 6)
+        if self._mood == "dozing":
+            self._paint_snore(painter, nod(now - self._mood_began) if now else 0)
+        painter.translate(0, 62 - pose.lift)
+        painter.rotate(pose.tilt)
+        painter.scale(1 - pose.stretch * 0.7, 1 + pose.stretch)
         painter.translate(0, -62)
-        self._paint_ears(painter, 0 if still else now)
+        self._paint_ears(painter, pose)
         self._paint_body(painter)
-        self._paint_face(painter, 0 if still else now)
+        self._paint_face(painter, pose, now)
 
-    def _paint_ears(self, painter: QPainter, now: float) -> None:
-        lift = {"sleeping": 26, "resting": 26, "idle": 8, "thinking": 4}.get(self._mood, -6)
-        twitch = math.sin(now * 9) * 2 if self._mood == "listening" else 0
-        for side in (-1, 1):
+    def _paint_snore(self, painter: QPainter, nodded: float) -> None:
+        for index in range(2):
+            risen = (2 * nodded / NOD_SECONDS + index / 2) % 1  # It ends a nod where it began.
+            size = 6 + 5 * risen
+            left, top = 2 + 12 * risen, -66 - 26 * risen
+            letter = QPolygonF(
+                [
+                    QPointF(left, top),
+                    QPointF(left + size, top),
+                    QPointF(left, top + size),
+                    QPointF(left + size, top + size),
+                ]
+            )
+            painter.setOpacity(min(1, 4 * (1 - risen)))
+            for color, width in ((QColor("white"), 6), (INK, 2.4)):  # Readable on dark and light desktops.
+                painter.setPen(
+                    QPen(
+                        color,
+                        width,
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin,
+                    )
+                )
+                painter.drawPolyline(letter)
+        painter.setOpacity(1)
+
+    def _paint_ears(self, painter: QPainter, pose: Pose) -> None:
+        for side, angle in ((-1, pose.left_ear), (1, pose.right_ear)):
             painter.save()
             painter.translate(side * 36, -36)
-            painter.rotate(side * (22 + lift + twitch))
+            painter.rotate(side * angle)
             painter.setPen(QPen(INK, 2.6))
             painter.setBrush(FUR)
             painter.drawEllipse(QPointF(0, -17), 14, 25)
@@ -198,14 +244,14 @@ class PetWindow(DesktopWindow):
         for side in (-1, 1):
             painter.drawEllipse(QPointF(side * 22, 60), 13, 7)
 
-    def _paint_face(self, painter: QPainter, now: float) -> None:
+    def _paint_face(self, painter: QPainter, pose: Pose, now: float) -> None:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(BLUSH)
         for side in (-1, 1):
             painter.drawEllipse(QPointF(side * 37, 17), 9, 5.5)
         line = QPen(INK, 2.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        shut = self._mood in ("sleeping", "resting") or now > self._blink_at
-        look = QPointF(2.5, -4) if self._mood == "thinking" else QPointF(0, 0)
+        shut = pose.lids > 0.9 or now > self._blink_at
+        look = QPointF(pose.look_x, pose.look_y)
         for side in (-1, 1):
             eye = QPointF(side * 22, 2)
             if shut:
@@ -213,13 +259,24 @@ class PetWindow(DesktopWindow):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawArc(QRectF(eye.x() - 7, eye.y() - 5, 14, 10), 200 * 16, 140 * 16)
                 continue
+            tall = 10.5 if self._mood == "listening" else 9
+            painter.save()
+            if pose.lids > 0.05:
+                lid = eye.y() - tall + 2 * tall * pose.lids
+                inner, outer = QPointF(eye.x() - side * 8, lid - 2.5), QPointF(eye.x() + side * 8, lid + 2.5)
+                painter.setPen(line)
+                painter.drawLine(inner, outer)
+                below = QPointF(0, 3 * tall)
+                uncovered = QPainterPath()
+                uncovered.addPolygon(QPolygonF([inner, outer, outer + below, inner + below]))
+                painter.setClipPath(uncovered, Qt.ClipOperation.IntersectClip)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(INK)
-            tall = 10.5 if self._mood == "listening" else 9
             painter.drawEllipse(eye + look, 7.5, tall)
             painter.setBrush(QColor("white"))
             painter.drawEllipse(eye + look + QPointF(-2.4, -3.4), 2.8, 3.2)
             painter.drawEllipse(eye + look + QPointF(2.4, 3.2), 1.4, 1.5)
+            painter.restore()
         painter.setPen(line)
         if self._mood == "talking" and self._mouth > 0.08:
             painter.setBrush(QColor("#e8757b"))
@@ -238,6 +295,7 @@ MOOD_NAMES = {
     "sleeping": "준비 중",
     "resting": "듣지 않는 중",
     "idle": "부르기를 기다리는 중",
+    "dozing": "졸면서 부르기를 기다리는 중",
     "listening": "듣는 중",
     "thinking": "생각하는 중",
     "talking": "말하는 중",
@@ -304,7 +362,7 @@ class Bubble(DesktopWindow):
         area = (QGuiApplication.screenAt(pet.center()) or QGuiApplication.primaryScreen()).availableGeometry()
         left = pet.center().x() - width // 2
         left = max(area.left() + 4, min(left, area.right() - width - 4))
-        top = pet.top() - height + 14
+        top = pet.top() - height + 28  # The room above the ears is for hops.
         self._below = top < area.top()
         if self._below:
             top = pet.bottom() + 2

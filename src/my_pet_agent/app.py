@@ -238,6 +238,8 @@ class Pet(QObject):
     def _on_heard(self, text: str, language: str) -> None:
         if self.state not in ("idle", "open") or (self.state == "idle" and not is_call(text)):
             return
+        if self.state == "idle":
+            self.window.hop()
         self.ears.language = language
         if is_only_name(text):
             self._stay_open()
