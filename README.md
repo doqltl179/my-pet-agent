@@ -14,14 +14,14 @@
 ## 준비물
 
 - Windows 11과 마이크, 스피커
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- [Git](https://git-scm.com/downloads/win)과 [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - [Claude Code](https://code.claude.com/docs/en/setup)와 Claude 유료 구독. 무료 요금제로는 Claude Code를 쓸 수 없습니다. 대답은 각자 로그인한 구독의 사용량으로 만들고, API 키는 쓰지 않습니다. ChatGPT 같은 다른 AI의 구독으로는 대답하지 못합니다.
 - 목소리를 내려면 NVIDIA 그래픽카드. 말할 때는 그래픽 메모리 약 3.5GB, 목소리를 새로 만들 때는 약 5GB가 비어 있어야 합니다. 없으면 말풍선으로만 대답합니다.
 - 디스크 약 11GB. 목소리를 새로 만들면 약 4.5GB가 더 필요합니다.
 
 ## 설치와 실행
 
-Claude Code에 이미 구독으로 로그인해 두었다면 3번부터 합니다.
+터미널에서 `claude auth status`를 실행했을 때 `"loggedIn": true`와 `"authMethod": "claude.ai"`가 나오면 이미 준비된 것이니 3번부터 합니다.
 
 **1. Claude Code를 설치합니다.** 끝나면 터미널을 새로 엽니다. VS Code 확장만 설치했다면 이것도 설치해야 합니다.
 
@@ -37,7 +37,7 @@ irm https://claude.ai/install.ps1 | iex
 claude auth login
 ```
 
-로그인됐는지 확인합니다. `"loggedIn": true`와 `"authMethod": "claude.ai"`가 나오면 됩니다. API 요금을 내는 Console 계정으로 로그인하면 펫이 대답하지 않습니다.
+로그인한 뒤 위의 두 값이 나오는지 확인합니다. API 요금을 내는 Console 계정으로 로그인하면 펫이 대답하지 않습니다.
 
 ```powershell
 claude auth status
