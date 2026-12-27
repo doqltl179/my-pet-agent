@@ -10,6 +10,7 @@ NOD_SECONDS = 5
 FIRST_NODS = 3
 NOD_EVERY = 30  # Seconds. The pet may doze for hours, so it must not keep drawing the eye.
 SETTLE_SECONDS = 0.1  # Two thirds of the way to a new pose take this long.
+FIRST_STEP_SECONDS = 1 / 30  # A calm pet is drawn rarely, and a new pose must not begin with a jump.
 
 
 @dataclass(frozen=True)
@@ -73,12 +74,13 @@ class Motion:
 
     def step(self, mood: str, now: float, level: float, breaths: float) -> Pose:
         """Move on to `now`. `breaths` is how fast the pet breathes."""
-        if mood != self._mood:
+        first, changed = not self._mood, mood != self._mood
+        if changed:
             self._mood, self._began = mood, now
-        after = min(0.2, now - self._now)
+        after = min(FIRST_STEP_SECONDS if changed else 0.2, now - self._now)
         self._now = now
         there = goal(mood, now - self._began, level)
-        share = 1 - math.exp(-after / SETTLE_SECONDS)
+        share = 1 if first else 1 - math.exp(-after / SETTLE_SECONDS)
         self._pose = Pose(
             *(
                 getattr(self._pose, field.name)

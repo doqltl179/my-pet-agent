@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import pet_window
 from my_pet_agent.motion import Motion, still
-from my_pet_agent.pet_window import MOOD_NAMES, PetWindow
+from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow
 
 FRAME = 0.033
 
@@ -55,11 +55,37 @@ def test_a_hop_goes_up_and_comes_down_again():
 @pytest.mark.parametrize(("before", "after"), list(itertools.permutations(MOOD_NAMES, 2)))
 def test_one_pose_flows_into_the_next(before, after):
     motion = Motion()
-    path = poses(motion, before, 0, 3) + poses(motion, after, 3, 3)
-    for one, other in itertools.pairwise(path[1:]):
+    # A calm pet is drawn only every 0.1 seconds until its mood changes.
+    path = [motion.step(before, step / 10, 0, 2) for step in range(31)] + poses(motion, after, 3.1, 3)
+    for one, other in itertools.pairwise(path[30:]):
         assert abs(one.tilt - other.tilt) < 5
         assert abs(one.left_ear - other.left_ear) < 14
         assert abs(one.stretch - other.stretch) < 0.02
+
+
+def test_the_first_picture_already_shows_the_mood():
+    assert Motion().step("sleeping", 1000, 0, 2).lids == 1  # The tray icon is made from it.
+
+
+def test_letters_over_the_head_tell_that_the_pet_only_dozes(pet):
+    def ink_over_the_head(mood):
+        pet.set_mood(mood)
+        image = draw(pet)
+        return sum(image.pixelColor(x, y).alpha() > 200 for x in range(97, 118) for y in range(24, 50))
+
+    assert ink_over_the_head("resting") == 0
+    assert ink_over_the_head("dozing") > 20
+
+
+def test_the_bubble_stays_clear_of_the_pet(pet):
+    image = draw(pet)
+    top = next(
+        y for y in range(pet.height()) if any(image.pixelColor(x, y).alpha() for x in range(pet.width()))
+    )
+    pet.move(300, 400)
+    bubble = Bubble(pet)
+    bubble.say("안녕")
+    assert bubble.geometry().bottom() <= pet.geometry().top() + top
 
 
 def test_the_pet_bounces_to_its_voice():
