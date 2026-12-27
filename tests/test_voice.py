@@ -91,9 +91,17 @@ def test_the_loudness_changes_without_jumps():
     assert np.abs(np.diff(gains)).max() < 0.001
 
 
-def test_a_loud_word_after_quiet_ones_is_not_cut_off():
-    _, sound = evened(talk(0.2, 0.2, *[0.05] * 6, 0.6, 0.6))
-    assert np.abs(sound).max() <= 0.96
+@pytest.mark.parametrize("quiet_start", [RATE // 50, 0])
+def test_a_loud_word_after_quiet_ones_is_turned_down_without_a_click(quiet_start):
+    pieces = [np.full(PIECE, loudness, np.float32) for loudness in [0.2] * 4 + [0.05] * 20 + [0.6] * 4]
+    pieces[24][:quiet_start] = 0.05
+    evened = [after for after, _ in voice._even((piece, RATE) for piece in pieces)]
+    gains = np.concatenate([after / before for after, before in zip(evened, pieces, strict=True)])
+    assert gains.max() > 3.5  # So the loud word must be turned down.
+    loud = np.concatenate(evened[24:])
+    assert loud.max() <= 1 and loud[RATE // 100 :].max() <= 0.951
+    if quiet_start:  # Otherwise the first moment is cut off at 1, which hides the gain.
+        assert np.abs(np.diff(gains)).max() < 0.02
 
 
 @pytest.mark.parametrize("samples", [0, 1, 1199, 1201])

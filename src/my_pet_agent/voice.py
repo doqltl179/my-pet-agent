@@ -22,6 +22,7 @@ START_SECONDS = 1.0  # An answer stays as loud as its first second of speech.
 LOUDNESS_SECONDS = 1.0  # Two thirds of a change are made up for after this much speech.
 MOST_GAIN = 4.0
 LOUDEST = 0.95  # Sound above 1 is cut off, and that crackles.
+DROP_SECONDS = 0.01  # A loud piece is turned down this fast: a sudden step would click.
 SILENCE = 0.005
 
 # The voice designer follows English descriptions far better than Korean ones.
@@ -162,10 +163,14 @@ def _even(chunks):
             loudness = np.sqrt(loudness**2 + follow * (np.mean(speech) - loudness**2))
             if starts:
                 wanted = loudness
-        before, gain = gain, min(wanted / loudness, MOST_GAIN) if loudness else 1.0
-        if loudest := np.abs(chunk).max(initial=0):
-            before, gain = min(before, LOUDEST / loudest), min(gain, LOUDEST / loudest)
-        yield chunk * np.linspace(before, gain, len(chunk), dtype=np.float32), rate
+        if len(chunk):
+            most = min(LOUDEST / max(np.abs(chunk).max(), SILENCE), MOST_GAIN)
+            drop = np.interp(np.arange(len(chunk)), [0, rate * DROP_SECONDS], [max(gain, most), most])
+            wish = min(wanted / loudness, MOST_GAIN) if loudness else 1.0
+            gains = np.minimum(np.linspace(gain, wish, len(chunk)), drop)
+            gain = gains[-1]
+            chunk = np.clip(chunk * gains, -1, 1).astype(np.float32)
+        yield chunk, rate
 
 
 def _play(chunks, events) -> None:
