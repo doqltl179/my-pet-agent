@@ -6,6 +6,9 @@ from dataclasses import dataclass, fields, replace
 HOP_SECONDS = 0.3
 HOPS = 2
 LANDING_SECONDS = 0.16
+NOD_SECONDS = 5
+FIRST_NODS = 3
+NOD_EVERY = 30  # Seconds. The pet may doze for hours, so it must not keep drawing the eye.
 SETTLE_SECONDS = 0.1  # Two thirds of the way to a new pose take this long.
 
 
@@ -21,12 +24,19 @@ class Pose:
     look_y: float = 0
 
 
+def nod(seconds: float) -> float:
+    """How far a dozing pet is into a nod, in seconds, or 0 between two nods."""
+    nodding = seconds < FIRST_NODS * NOD_SECONDS or seconds % NOD_EVERY < NOD_SECONDS
+    return seconds % NOD_SECONDS if nodding else 0
+
+
 def goal(mood: str, seconds: float, level: float) -> Pose:
     """The pose to take `seconds` after the mood began. `level` (0 to 1) is how loud the pet speaks."""
     if mood in ("sleeping", "resting"):
         return Pose(left_ear=48, right_ear=48, lids=1)
     if mood == "dozing":  # The head sinks slowly and comes up with a start.
-        sunk = math.sin(seconds % 5 / 4.4 * math.pi / 2) ** 2 if seconds % 5 < 4.4 else 0
+        part = nod(seconds) / 4.4
+        sunk = math.sin(part * math.pi / 2) ** 2 if part < 1 else 0
         return Pose(tilt=9 * sunk, stretch=-0.03 * sunk, left_ear=40, right_ear=40, lids=0.5 + 0.5 * sunk)
     if mood == "listening":  # It leans over and turns one ear to the voice.
         twitch = 2 * math.sin(9 * seconds)

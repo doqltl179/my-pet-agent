@@ -23,7 +23,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QWidget
 
 from my_pet_agent.call import is_japanese
-from my_pet_agent.motion import Motion, Pose, still
+from my_pet_agent.motion import NOD_SECONDS, Motion, Pose, nod, still
 
 ON_TOP = (
     Qt.WindowType.FramelessWindowHint
@@ -169,7 +169,7 @@ class PetWindow(DesktopWindow):
         painter.setBrush(QColor(60, 40, 50, 40))
         painter.drawEllipse(QPointF(0, 62), 48 - pose.lift, 7 - pose.lift / 6)
         if self._mood == "dozing":
-            self._paint_snore(painter, now)
+            self._paint_snore(painter, nod(now - self._mood_began) if now else 0)
         painter.translate(0, 62 - pose.lift)
         painter.rotate(pose.tilt)
         painter.scale(1 - pose.stretch * 0.7, 1 + pose.stretch)
@@ -178,9 +178,9 @@ class PetWindow(DesktopWindow):
         self._paint_body(painter)
         self._paint_face(painter, pose, now)
 
-    def _paint_snore(self, painter: QPainter, now: float) -> None:
+    def _paint_snore(self, painter: QPainter, nodded: float) -> None:
         for index in range(2):
-            risen = (now / 3 + index / 2) % 1
+            risen = (2 * nodded / NOD_SECONDS + index / 2) % 1  # It ends a nod where it began.
             size = 6 + 5 * risen
             left, top = 2 + 12 * risen, -66 - 26 * risen
             letter = QPolygonF(

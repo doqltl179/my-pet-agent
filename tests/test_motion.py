@@ -119,3 +119,13 @@ def test_the_pet_is_redrawn_often_only_while_it_moves(pet, clock):
     pet.hop()
     pet._tick()
     assert pet._clock.interval() == pet_window.LIVELY_MS
+
+
+def test_a_dozing_pet_soon_nods_only_now_and_then():
+    motion = Motion()
+    tilts = [pose.tilt for pose in poses(motion, "dozing", 0, 90)]
+    second = round(1 / FRAME)
+    assert max(tilts[: 15 * second]) > 7
+    assert max(tilts[17 * second : 29 * second]) < 1
+    assert max(tilts[30 * second : 35 * second]) > 7
+    assert max(tilts[37 * second : 59 * second]) < 1
