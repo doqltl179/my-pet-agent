@@ -126,6 +126,7 @@ NOT_TURNED_OFF = "지금은 껐지만 저장을 못 해서, 나를 다시 켜면
 LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
 LIST_LINES = 5  # The bubble shows no more of them.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
+TIDY_MS = 60 * 60 * 1000
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
 REMINDER_WAIT_SECONDS = 60  # The pet may still be getting ready. Later the bubble has to do.
 QUIET = timedelta(hours=6)  # Long enough for guests. The next morning the pet may speak first again.
@@ -248,6 +249,9 @@ class Pet(QObject):
         self._check_reminders = QTimer(self, interval=1000)
         self._check_reminders.timeout.connect(self._look_for_reminders)
         self._check_reminders.start()
+        self._tidy = QTimer(self, interval=TIDY_MS)
+        self._tidy.timeout.connect(self.memories.drop_what_is_over)
+        self._tidy.start()
 
         self.ears.loading.connect(lambda done, total: self._on_loading("ears", done, total))
         self.ears.ready.connect(self._on_ears_ready)
@@ -688,7 +692,7 @@ class Pet(QObject):
                 problem = "unknown"
             except OSError as error:
                 problem, reason = "unsaved", f"\n\n{NOT_SAVED[language]}: {error.strerror or error}"
-        return MEMORY_PROBLEMS[problem][language], reason
+        return "" if update.unasked else MEMORY_PROBLEMS[problem][language], reason
 
     def _arrange(self, plan: Plan) -> tuple[str, str]:
         """What to say when it went wrong, and what the bubble shows."""
@@ -896,19 +900,20 @@ class Pet(QObject):
     def _toggle_remembering(self) -> None:
         on = self._remembering.isChecked()
         if on:
+            self._remembering.setChecked(False)  # The user may talk to the pet before agreeing.
             self._remembering.setEnabled(False)  # Only the open question decides.
             agreed = sure("기억하기", MAY_REMEMBER, ABOUT_REMEMBERING, "기억 시작")
             self._remembering.setEnabled(True)
             if not agreed:
-                self._remembering.setChecked(False)
                 return
         news = REMEMBERING if on else NOT_REMEMBERING
         try:
             settings.turn("remember", on)
         except OSError as problem:
-            self._remembering.setChecked(False)
             news = f"{NOT_TURNED_ON if on else NOT_TURNED_OFF} {problem.strerror or problem}"
-        self.brain.remember(self._remembering.isChecked())
+            on = False
+        self._remembering.setChecked(on)
+        self.brain.remember(on)
         self._start_over()  # Claude still knows them, or not yet what to do with them.
         self._tell(news)
 

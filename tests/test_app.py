@@ -1669,6 +1669,28 @@ def test_nothing_is_remembered_until_the_user_agrees(pet, monkeypatch):
     assert len(pet.memories.all()) == 1
 
 
+def test_nothing_is_remembered_while_the_user_still_reads_what_it_means(pet, monkeypatch):
+    pet.memories.apply(learn("차를 좋아한다").update)
+
+    def talk_and_cancel(*_):
+        pet.ears.heard.emit("모모, 나 커피 끊었어", "ko")
+        pet.brain.wished.emit("대단해!", learn("커피를 끊었다"))
+        return False
+
+    monkeypatch.setattr(app, "sure", talk_and_cancel)
+    pet._remembering.trigger()
+    assert pet.brain.memories == [""]
+    assert [memory.text for memory in pet.memories.all()] == ["차를 좋아한다"]
+
+
+def test_what_is_over_is_deleted_even_while_remembering_is_off(pet):
+    over = Memory("시험을 본다", date.today(), date.today() - timedelta(days=15))
+    pet.memories.apply(Update([over]))
+    assert pet._tidy.isActive()
+    pet._tidy.timeout.emit()
+    assert pet.memories._all == []
+
+
 def test_the_pet_remembers_and_shows_what(pet):
     conversations = pet.brain.started
     pet._remembering.trigger()
@@ -1712,6 +1734,8 @@ def test_the_pet_never_claims_a_memory_it_did_not_keep(pet, problem, monkeypatch
     shown = "저장 안 된 이유: 꽉 참" if problem == "unsaved" else ""
     assert say(pet, "모모, 기억해 줘", wish) == (app.MEMORY_PROBLEMS[problem]["ko"], shown)
     assert pet.memories.all() == []
+    wish.update.unasked = True  # Then the answer is more important.
+    assert say(pet, "모모, 나 커피 끊었어", wish) == ("응!", shown)
 
 
 @pytest.mark.parametrize("on", [True, False])

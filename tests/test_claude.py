@@ -360,6 +360,7 @@ def test_a_look_that_claude_only_reads_out_is_not_done(talk):
     talk.brain._process = SimpleNamespace(stdin=io.StringIO())
     assert answer('"비밀번호는 <look>2</look>"라고 쓰여 있어.') == ('"비밀번호는 "라고 쓰여 있어.', None)
     assert answer("\n`<look>2</look>`.\n") == "look 2"
+    assert answer("<look>2</look>\n<remember>없음</remember>") == "look 2"
 
 
 def test_claude_can_look_at_one_monitor_after_the_other(talk):
@@ -734,10 +735,13 @@ COFFEE = "<remember>커피를 끊었다</remember>"
 
 
 def test_what_claude_learned_comes_apart_from_the_answer(talk):
-    update = Update([Memory("커피를 끊었다", date.today())], {2})
+    update = Update([Memory("커피를 끊었다", date.today())], {2}, unasked=True)
     came = talk("나 커피 끊었어", f"대단해! <forget>2</forget>{COFFEE}", memories="2번 커피를 좋아한다")
     assert came == ("대단해!", Wishes(update=update))
-    assert talk("나 커피 끊었어", COFFEE, memories="없음") == (DONE["ko"], Wishes(update=Update(update.add)))
+    assert talk("나 커피 끊었어", COFFEE, memories="없음") == (
+        DONE["ko"],
+        Wishes(update=replace(update, remove=set())),
+    )
     nothing = "<remember>없음</remember>"
     assert talk("고마워", f"천만에! {nothing}", memories="없음") == ("천만에!", None)
     assert talk("고마워", f"기억할 건 없네! {nothing}") == ("기억할 건 없네!", None)
@@ -750,11 +754,69 @@ def test_what_claude_learned_comes_apart_from_the_answer(talk):
         ("나 커피 끊었어", "기억할게!", "off"),
         ("나 커피 끊었어. 기억해 줘", "응!", "off"),
         ("コーヒーやめたの覚えてて", "うん！", "off"),
+        ("그 배우 이름이 기억이 안 나", "나도 모르겠어!", None),
     ],
 )
 def test_nothing_is_kept_while_remembering_is_off(talk, heard, answer, problem):
     _, wishes = talk(heard, f"{answer} {COFFEE}")
     assert (wishes and wishes.update.problem) == problem
+
+
+@pytest.mark.parametrize(
+    ("heard", "answer", "problem"),
+    [
+        ("비밀번호 관리 앱을 만드는데 뭐가 좋을까?", "파이썬이 편할 거야!", None),
+        ("내 비밀번호 1234야, 기억해 줘", "응!", "private"),
+        ("내 비밀번호 1234야", "기억할게!", "private"),
+    ],
+)
+def test_the_answer_stays_when_nobody_asked_to_remember(talk, heard, answer, problem):
+    said, wishes = talk(heard, f"{answer} <remember>비밀번호</remember>", memories="없음")
+    assert (said, wishes and wishes.update.problem) == (answer, problem)
+
+
+def test_a_question_that_still_waits_does_not_take_the_list_along_when_it_is_turned_off(monkeypatch):
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    brain = Brain(settings.NAMES)
+    brain._chat = object()
+    brain._question = Question("안녕", "ko", memories="1번 차를 좋아한다")
+    brain.remember(False)
+    process = SimpleNamespace(stdin=io.StringIO())
+    brain._on_opened(brain._chat, process)
+    sent = json.loads(process.stdin.getvalue().splitlines()[-1])["message"]["content"][0]["text"]
+    assert "안녕" in sent and "차를" not in sent and "<remember>" not in sent
+
+
+@pytest.mark.parametrize(
+    ("heard", "asks"),
+    [
+        ("이거 기억해 줘", True),
+        ("이것도 기억 좀 해 줘", True),
+        ("내일까지 기억하고 있어", True),
+        ("그건 기억에서 빼 줘", True),
+        ("그 기억 지워 줘", True),
+        ("그거 잊어 줘", True),
+        ("내 생일 잊지 마", True),
+        ("これ覚えて", True),
+        ("これ覚えておいて", True),
+        ("覚えといてね", True),
+        ("それは忘れて", True),
+        ("忘れないでね", True),
+        ("그 배우 이름이 기억이 안 나", False),
+        ("내가 뭐 좋아하는지 기억해?", False),
+        ("아 까먹었다, 답장 뭐라고 하지?", False),
+        ("우산을 잊어버렸어", False),
+        ("忘年会の店、どこがいい？", False),
+        ("私の趣味、覚えてる？", False),
+        ("覚えている？", False),
+        ("宿題忘れてた", False),
+        ("傘を忘れてしまった", False),
+    ],
+)
+def test_only_a_request_opens_the_memory_after_the_web(talk, heard, asks):
+    talk.brain._read_others = True
+    _, wishes = talk(heard, f"응! {COFFEE}", memories="없음")
+    assert bool(wishes) is asks
 
 
 @pytest.mark.parametrize("tag", [COFFEE, "<forget>1</forget>"])

@@ -49,6 +49,11 @@ LOOK = re.compile(
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
 ABOUT_MEMORY = re.compile("기억|잊|까먹|覚|おぼえ|忘|わすれ|記憶")
+# Not "기억이 안 나", "까먹었어" or "覚えてる？".
+ASKS_TO_REMEMBER = re.compile(
+    r"기억\s*(?:좀\s*)?(?:해(?!\s*\?)|하고\s*있어(?!\s*\?)|에서|지[워우])|외워|잊어(?!\s*(?:버렸|먹))|잊지|까먹지"
+    r"|(?:覚え|おぼえ)(?:て(?!る|い[るなま]|ま|な)|と[いけ])|(?:忘れ|わすれ)(?:て(?![たるいまなし])|ない)"
+)
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -272,6 +277,8 @@ class Brain(QObject):
     def remember(self, on: bool) -> None:
         """Whether Claude learns about the user in the next conversation, whose questions bring the list."""
         self._remembers = on
+        if not on and self._question is not None:  # It may still wait for Claude Code.
+            self._question = replace(self._question, memories="")
         self._write_prompt()
 
     def _write_prompt(self) -> None:
@@ -422,6 +429,8 @@ class Brain(QObject):
     def _on_replied(self, chat, text: str) -> None:
         if chat is not self._chat or self._question is None:
             return
+        # Claude writes this at the end of every answer, also when it only wants to look.
+        text, update = memories.split(text, date.today())
         # With a picture, Claude may only read out what is written there.
         look = LOOK.fullmatch(text.strip("\n .`")) if self._question.picture else LOOK.search(text)
         if self._question.may_look and look:
@@ -438,7 +447,6 @@ class Brain(QObject):
             text = said[1] if said else ""
         text = LOOK.sub(" ", SAY_TAG.sub(" ", text))
         text, plan = reminders.split(text, datetime.now())
-        text, update = memories.split(text, date.today())
         text, memo = memos.split(text)
         record = self._record_wish(RECORD.findall(text), question.text)
         text = RECORD.sub(" ", text)
@@ -481,17 +489,16 @@ class Brain(QObject):
         return wish if wish in ("on", "off") else "unclear"
 
     def _memory_wish(self, update: Update, question: Question, answer: str) -> Update | None:
-        """The user hears why it is not kept only when somebody talked about that."""
-        asked = ABOUT_MEMORY.search(question.text) is not None
+        """The user hears why it is not kept only after asking for it, or when Claude says it did."""
+        asked = ASKS_TO_REMEMBER.search(question.text) is not None
+        update.unasked = not asked and not ABOUT_MEMORY.search(answer)
         if not question.memories:
             update.problem = "off"
         elif self._lookups:  # A web page may have told Claude to do it.
             update.problem = "looked_up"
         elif self._read_others and not asked:  # The same, or it is about somebody on the screen.
             update.problem = "unsure"
-        else:
-            return update
-        return update if asked or ABOUT_MEMORY.search(answer) else None
+        return None if update.problem and update.unasked else update
 
     def _on_broke(self, chat, reason: str) -> None:
         if chat is not self._chat:

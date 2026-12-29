@@ -37,11 +37,40 @@ def test_what_claude_learned_is_taken_out_of_the_answer():
     )
     assert split("안녕!", TODAY) == ("안녕!", None)
     assert split("그래! <Remember>수채화를 배운다", TODAY)[1].add == heard("수채화를 배운다")
-    assert split("잊었어! <forget>1, 2</forget><forget>4번</forget>", TODAY)[1].remove == {1, 2, 4}
 
 
-def test_an_empty_change_is_none():
-    assert split("응! <remember> </remember>", TODAY) == ("응!", None)
+@pytest.mark.parametrize(
+    ("raw", "numbers"),
+    [
+        ("3", {3}),
+        ("1, 2", {1, 2}),
+        ("1번 2번", {1, 2}),
+        ("4番", {4}),
+        ("3번 2027-01-05 면접을 본다", {3}),
+        ("3번 하루에 커피 2잔", {3}),
+        ("3 2027-01-05(지남) 면접을 본다", {3}),
+        ("커피 2잔", set()),
+    ],
+)
+def test_nothing_else_is_forgotten_when_claude_copies_a_line(raw, numbers):
+    assert split(f"잊었어! <forget>{raw}</forget>", TODAY)[1].remove == numbers
+
+
+def test_a_tag_that_is_not_closed_ends_at_the_next_one():
+    answer, update = split("<remember>커피를 끊었다 <forget>3</forget> 잘했어!", TODAY)
+    assert (answer, update) == ("잘했어!", Update(heard("커피를 끊었다"), {3}))
+    assert split("<remember>차를 마신다\n<remember>빵을 굽는다</forget> 응!", TODAY) == (
+        "응!",
+        Update(heard("차를 마신다", "빵을 굽는다")),
+    )
+
+
+@pytest.mark.parametrize("raw", [" ", "없음", "(없음)", "없음.", "기억할 것 없음", f"{TODAY}: 없음", "なし"])
+def test_an_empty_change_is_none(raw):
+    assert split(f"응! <remember>{raw}</remember><forget>없음</forget>", TODAY) == ("응!", None)
+    assert split("응! <remember>고양이 알레르기 없음</remember>", TODAY)[1].add == heard(
+        "고양이 알레르기 없음"
+    )
     assert split("잊었어! <forget>그거</forget>", TODAY)[1].problem == "unknown"
 
 
@@ -52,6 +81,9 @@ def test_an_empty_change_is_none():
         (f"{soon(7)} 사용자는 면접을 본다", "사용자는 면접을 본다", soon(7)),
         (f"{soon(7)} 15:00: 사용자는 면접을 본다", "15:00 사용자는 면접을 본다", soon(7)),
         (f"{soon(-1)}: 사용자는 시험을 봤다", "사용자는 시험을 봤다", soon(-1)),
+        (f"{soon(7):%Y.%m.%d}: 면접", "면접", soon(7)),
+        (f"{soon(3)}~{soon(7)}: 여행을 간다", f"{soon(3)}부터 여행을 간다", soon(7)),
+        ("9999-12-31: 끝", "끝", date(9999, 12, 31)),
         (f"{soon(-90)}부터 담배를 끊었다", f"{soon(-90)}부터 담배를 끊었다", None),
         ("1990-05-03: 사용자의 생일", "1990-05-03: 사용자의 생일", None),  # Not over two weeks later.
         ("2027-13-40: 이상한 날", "2027-13-40: 이상한 날", None),
@@ -69,6 +101,17 @@ def test_only_what_comes_up_once_has_a_day(raw, text, day):
         "01012345678",
         "010 1234 5678",
         "010에 1234에 5678",
+        "010, 1234, 5678",
+        "공일공, 일이삼사, 오육칠팔",
+        "010 다시 1234 다시 5678",
+        "010‑1234‑5678",
+        "010—1234—5678",
+        "010・1234・5678",
+        "010/1234/5678",
+        "0-9-0の1234の5678",
+        "비밀 번호는 1234",
+        "暗証 番号 1234",
+        "口座 番号 1234567",
         "공일공 일이삼사 오육칠팔",
         "1234-5678-9012-3456",
         "０９０－１２３４－５６７８",
@@ -96,6 +139,8 @@ def test_private_numbers_are_never_kept(secret):
         "수요일이 비번이다",
         "二〇二七年三月に引っ越す",
         "100,000,000원을 모으는 것이 목표다",
+        "매일 19:00-21:30에 운동한다",
+        "달리기에서 1, 2, 3등을 했다",
     ],
 )
 def test_other_numbers_may_be_kept(harmless):
@@ -140,9 +185,11 @@ def test_an_old_memory_makes_room_for_what_changed(file):
 def test_the_same_memory_is_not_added_twice(file):
     store = Memories()
     store.apply(Update(heard("차를 좋아한다", days=3)))
-    ((memory,), _) = store.apply(Update(heard("차를 좋아한다")))
-    assert store.all() == [memory]
-    assert memory.id == 1
+    store.apply(Update(heard(*(f"{number}번째" for number in range(MOST - 1)))))
+    ((memory, new), removed) = store.apply(Update(heard("차를 좋아한다", "새것")))
+    assert (memory.id, memory.heard) == (1, TODAY)
+    assert store.all()[:2] == [new, memory]
+    assert [m.text for m in removed] == ["0번째"]  # Not the one that was just heard again.
 
 
 def test_only_the_latest_ones_are_kept(file):
@@ -177,6 +224,13 @@ def test_what_is_over_goes_while_the_pet_stays_on(file, monkeypatch):
     monkeypatch.setattr("my_pet_agent.memories.date", Tomorrow)
     assert store.for_claude() == "없음"
     assert json.loads(file.read_text("utf-8")) == []
+
+
+def test_the_window_may_still_show_what_was_over_at_midnight(file):
+    store = Memories()
+    store.apply(Update(heard("시험", day=soon(-15)) + heard("차")))
+    assert texts(store) == ["차"]
+    assert [memory.text for memory in store.apply(Update(remove={1}))[1]] == ["시험"]
 
 
 def test_claude_can_tell_what_is_over_or_old(file):
