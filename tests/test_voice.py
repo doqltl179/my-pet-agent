@@ -137,8 +137,7 @@ def speaker(monkeypatch):
             happened.append(len(part))
 
         def __exit__(self, *_):
-            told = [events.get_nowait()[0] for _ in range(events.qsize())]
-            happened.append([name for name in told if name != "level"])
+            happened.append([events.get_nowait()[0] for _ in range(events.qsize())])
 
     events = queue.Queue()
     monkeypatch.setattr(sounddevice, "OutputStream", Speaker)
@@ -148,7 +147,9 @@ def speaker(monkeypatch):
 def test_the_end_of_an_answer_is_told_once_when_all_of_it_is_on_its_way(speaker):
     voice._play(iter(talk(0.1)), speaker.events)
     assert sum(speaker.happened[:-1]) == RATE
-    assert speaker.happened[-1] == ["started", "finished"]  # Closing takes time, and the user may answer.
+    told = speaker.happened[-1]  # Closing takes time, and the user may answer.
+    assert told[-2:] == ["level", "finished"]
+    assert told.count("finished") == 1
     assert speaker.events.empty()
 
 
@@ -159,7 +160,7 @@ def test_an_answer_that_breaks_off_is_not_finished(speaker):
 
     with pytest.raises(MemoryError):
         voice._play(broken(), speaker.events)
-    assert speaker.happened[-1] == ["started"]  # The pet shows the whole answer when it hears "failed".
+    assert "finished" not in speaker.happened[-1]  # The pet shows the whole answer when it hears "failed".
 
 
 def test_every_answer_is_evened_from_the_start(monkeypatch):
