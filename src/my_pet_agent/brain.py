@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from my_pet_agent import claude_code, memos, reminders
+from my_pet_agent import claude_code, memos, reminders, settings
 from my_pet_agent.call import is_japanese
 from my_pet_agent.reminders import Plan
 
@@ -206,6 +206,9 @@ class Brain(QObject):
         super().__init__()
         self.rename(names)
         self._chat = None  # Marks the current conversation; events of earlier ones are ignored.
+        self.own_key = (
+            False  # Whether it uses an API key. The user may have chosen another account meanwhile.
+        )
         self._process = None
         self._question: Question | None = None
         self._reminders = ""  # What this conversation knows.
@@ -239,11 +242,11 @@ class Brain(QObject):
     def start(self) -> None:
         """Open a new conversation ahead of time, so that the first answer is quick too."""
         self.close()
-        self._chat = object()
+        self._chat, self.own_key = object(), settings.is_on("api_key")
         threading.Thread(target=self._talk, args=(self._chat,), daemon=True).start()
 
     def ask(self, question: Question) -> None:
-        if self._chat is None:
+        if self._chat is None or self.own_key != settings.is_on("api_key"):
             self.start()
         self._lookups = 0
         self._put(question)
@@ -280,8 +283,9 @@ class Brain(QObject):
         self._read_others = False
 
     def _talk(self, chat) -> None:
+        own_key = self.own_key
         try:
-            process = claude_code.open_chat(self._prompt)
+            process = claude_code.open_chat(self._prompt, own_key)
         except (RuntimeError, OSError) as error:
             self._refused.emit(chat, str(error))
             return
@@ -292,11 +296,13 @@ class Brain(QObject):
             except ValueError:
                 continue
             if event.get("type") == "system" and event.get("apiKeySource", "none") != "none":
-                self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
+                if not own_key:
+                    self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
             elif event.get("type") == "control_request":
                 self._asks.emit(chat, event.get("request_id"), event.get("request") or {})
             elif event.get("type") == "result" and event.get("is_error"):
-                self._broke.emit(chat, f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip())
+                failed = f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip()
+                self._broke.emit(chat, (own_key and claude_code.key_problem(event)) or failed)
             elif event.get("type") == "result":
                 self._replied.emit(chat, event.get("result") or "")
         self._broke.emit(chat, CUT_OFF)

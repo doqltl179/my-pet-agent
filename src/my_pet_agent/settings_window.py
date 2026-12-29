@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSpinBox,
     QVBoxLayout,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from my_pet_agent import activity, models, settings
-from my_pet_agent.pet_window import announce
+from my_pet_agent.pet_window import announce, sure
 from my_pet_agent.voice import design
 from my_pet_agent.worker import Worker
 
@@ -36,6 +37,16 @@ ABOUT_NAMES = (
     f"{', '.join(settings.NAME_RULES.values())}로 적습니다. "
     "창을 닫으면 바뀝니다. 흔한 낱말은 피하세요. 부르지 않았을 때 대답하거나, "
     "일본어에서는 한자로 받아 적혀 불러도 알아듣지 못할 수 있습니다."
+)
+ACCOUNT = "대답에 쓰는 계정"
+ABOUT_ACCOUNT = (
+    "API 키는 환경 변수 ANTHROPIC_API_KEY에서 읽고, 펫에는 저장하지 않습니다. "
+    "넣는 방법은 README의 '내 API 키로 쓰기'에 있습니다. 창을 닫으면 바뀝니다."
+)
+MAY_BILL = "내 API 키로 대답하게 할까요?"
+ABOUT_BILLING = (
+    "구독과 따로, 쓴 만큼 API 요금이 청구됩니다. 화면을 보거나 조사하면 보통 대답보다 훨씬 많이 듭니다. "
+    "쓴 금액은 Claude Console에서 볼 수 있고, 여기서 언제든 구독으로 되돌릴 수 있습니다."
 )
 ABOUT_RECORDS = "펫을 오른쪽 클릭해 '활동 기록'에서 켜고 끕니다. 창을 닫으면 바뀝니다."
 ABOUT_TITLES = (
@@ -91,6 +102,15 @@ class SettingsWindow(QWidget):
         form.addRow("일본어로 부를 때", self._names["ja"])
         form.addRow(self._about_names)
         self._show_names()
+
+        self._accounts = {False: QRadioButton("Claude 구독"), True: QRadioButton("내 API 키 (요금 별도)")}
+        self._about_account = _wrapped(ABOUT_ACCOUNT)
+        account = QGroupBox(ACCOUNT)
+        column = QVBoxLayout(account)
+        for choice in self._accounts.values():
+            choice.setAccessibleDescription(ABOUT_ACCOUNT)
+            column.addWidget(choice)
+        column.addWidget(self._about_account)
 
         self._switches = {
             "record_titles": QCheckBox("창 제목도 저장하기"),
@@ -149,6 +169,7 @@ class SettingsWindow(QWidget):
         layout.addWidget(QLabel("이 창이 열려 있는 동안 펫은 듣지 않습니다."))
         layout.addWidget(talk)
         layout.addWidget(call)
+        layout.addWidget(account)
         layout.addWidget(records)
         layout.addWidget(choose)
         layout.addWidget(create)
@@ -172,6 +193,8 @@ class SettingsWindow(QWidget):
             # The letter in the making is not in the text yet, so a name is judged only when it is entered.
             field.textEdited.connect(lambda: self._explain_names({}))
             field.editingFinished.connect(self._on_name_entered)
+        for own_key, choice in self._accounts.items():
+            choice.clicked.connect(lambda _, own_key=own_key: self._choose_account(own_key))
         self._listen.clicked.connect(lambda: self._play(settings.voices()[self._voices.currentText()].wav))
         self._apply.clicked.connect(self._apply_choice)
         self._make.clicked.connect(self._start_making)
@@ -184,6 +207,8 @@ class SettingsWindow(QWidget):
     def showEvent(self, event) -> None:
         self._language.setCurrentIndex(self._language.findData(settings.language()))
         self._show_names()
+        self._accounts[settings.is_on("api_key")].setChecked(True)
+        self._about_account.setText(ABOUT_ACCOUNT)
         self._show_records()
         self._voices.clear()
         self._voices.addItems(list(settings.voices()))
@@ -256,6 +281,19 @@ class SettingsWindow(QWidget):
         if problems:
             self._scroll.ensureWidgetVisible(self._about_names)
             announce(self, self._about_names.text())
+
+    def _choose_account(self, own_key: bool) -> None:
+        about = ABOUT_ACCOUNT
+        if own_key != settings.is_on("api_key") and (
+            not own_key or sure(ACCOUNT, MAY_BILL, ABOUT_BILLING, "API 키 쓰기")
+        ):
+            try:
+                settings.turn("api_key", own_key)
+            except OSError as problem:
+                about = f"계정을 바꾸지 못했습니다. {problem.strerror or problem}"
+                announce(self, about)
+        self._about_account.setText(about)
+        self._accounts[settings.is_on("api_key")].setChecked(True)
 
     def _tell(self, text: str) -> None:
         self._status.setText(text)

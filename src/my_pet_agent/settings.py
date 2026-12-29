@@ -14,8 +14,8 @@ NAMES = {"ko": "모모", "ja": "モモ"}
 NAME_LETTERS = {"ko": "[가-힣]{2,6}", "ja": "[ぁ-ゖァ-ヶ一-鿿][ぁ-ゖァ-ヶー一-鿿々]{1,7}"}
 NAME_RULES = {"ko": "한국어 이름은 한글 2~6글자", "ja": "일본어 이름은 가나나 한자 2~8글자"}
 LANGUAGES = {"auto": "부르는 말에 맞추기", "ko": "한국어만", "ja": "일본어만"}
-# Nothing is recorded until the user turns it on.
-SWITCHES = {"record": False, "record_titles": True, "speak_first": True}
+# Nothing is recorded, and no API key is used, until the user turns it on.
+SWITCHES = {"record": False, "record_titles": True, "speak_first": True, "api_key": False}
 HOURS = {"game": 3, "youtube": 2}  # Without a break, before the pet says that it is too long.
 MOST_HOURS = 12
 

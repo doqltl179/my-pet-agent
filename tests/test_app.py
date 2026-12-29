@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import QObject, QRect, Signal
 from PySide6.QtWidgets import QApplication
 
-from my_pet_agent import app, pet_window, settings
+from my_pet_agent import app, claude_code, pet_window, settings
 from my_pet_agent.brain import Wishes
 from my_pet_agent.call import is_call
 from my_pet_agent.reminders import Plan, Reminder, describe
@@ -51,6 +51,7 @@ class FakeBrain(QObject):
     def __init__(self, names):
         super().__init__()
         self.names = names
+        self.own_key = False
         self.started = 0
         self.asked = []
         self.languages = []
@@ -69,6 +70,7 @@ class FakeBrain(QObject):
 
     def start(self):
         self.started += 1
+        self.own_key = settings.is_on("api_key")
 
     def close(self):
         pass
@@ -1271,6 +1273,56 @@ def test_a_new_name_is_not_applied_twice_after_a_sign_in_problem(pet):
     assert pet.brain.started == 1  # The answer is already from a conversation with the new name.
 
 
+@pytest.mark.parametrize("own_key", [True, False])
+def test_another_account_answers_from_the_next_conversation_on(pet, own_key):
+    settings.turn("api_key", not own_key)
+    pet._on_settings_closed({})
+    started = pet.brain.started
+    pet._on_settings_closed({})
+    assert pet.brain.started == started  # Nothing changed.
+    settings.turn("api_key", own_key)
+    pet._on_settings_closed({})
+    assert pet.brain.started == started + 1
+
+
+@pytest.mark.parametrize("while_it", ["thinks", "talks"])
+def test_another_account_does_not_cut_an_answer_off(pet, while_it):
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    if while_it == "talks":
+        pet.brain.answered.emit("그림 그려!")
+        pet.voice.event.emit("started", None)
+    settings.turn("api_key", True)
+    pet._on_settings_closed({})
+    assert pet.brain.started == 1
+    if while_it == "thinks":
+        pet.brain.answered.emit("그림 그려!")
+        pet.voice.event.emit("started", None)
+    assert pet.brain.started == 1 and pet.bubble.text == "그림 그려!"
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.brain.started == 2 and pet.brain.own_key
+
+
+def test_the_account_that_answers_counts_and_not_the_last_choice(pet):
+    settings.turn("api_key", True)
+    pet._forget.timeout.emit()  # Ten minutes pass while the settings are open.
+    settings.turn("api_key", False)
+    pet._on_settings_closed({})
+    assert not pet.brain.own_key
+
+
+def test_a_problem_with_one_account_is_not_told_about_the_other(pet):
+    settings.turn("api_key", True)
+    pet._on_settings_closed({})
+    pet.brain.locked_out.emit(claude_code.NO_KEY)
+    assert pet.bubble.text == claude_code.NO_KEY
+    settings.turn("api_key", False)
+    pet._on_settings_closed({})
+    pet._ears_news_waits = True
+    pet._on_settings_gone()
+    assert claude_code.NO_KEY not in pet.bubble.text
+
+
 def test_the_way_to_call_has_one_chan(new_pet):
     new_pet._names["ja"] = "桜ちゃん"
     new_pet.ears.language = "ja"
@@ -1880,7 +1932,7 @@ def test_the_first_time_recording_needs_more_than_a_word(pet, monkeypatch, agree
     assert say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on")) == (app.RECORD_PROBLEMS["ask"]["ko"], "")
     assert not pet.watcher.recording
     QApplication.processEvents()
-    assert asked == [(app.MAY_RECORD, app.ABOUT_RECORDING, "기록 시작")]
+    assert asked == [("활동 기록", app.MAY_RECORD, app.ABOUT_RECORDING, "기록 시작")]
     assert pet.watcher.recording is pet._recording.isChecked() is settings.is_on("record") is agrees
 
 
@@ -2064,8 +2116,8 @@ def test_only_the_button_that_says_so_agrees(monkeypatch, key, agreed):
         go, no = box.buttons()
         {"Enter": box.defaultButton(), "Escape": box.escapeButton(), "go": go}[key].click()
 
-    monkeypatch.setattr(app.QMessageBox, "exec", press)
-    assert app.sure("시작할까요?", "설명", "기록 시작") is agreed
+    monkeypatch.setattr(pet_window.QMessageBox, "exec", press)
+    assert app.sure("활동 기록", "시작할까요?", "설명", "기록 시작") is agreed
 
 
 @pytest.mark.parametrize("sure", [True, False])
