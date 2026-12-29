@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import QObject, QRect, Signal
 from PySide6.QtWidgets import QApplication
 
-from my_pet_agent import app, pet_window, settings
+from my_pet_agent import app, claude_code, pet_window, settings
 from my_pet_agent.brain import Wishes
 from my_pet_agent.call import is_call
 from my_pet_agent.reminders import Plan, Reminder, describe
@@ -1271,6 +1271,40 @@ def test_a_new_name_is_not_applied_twice_after_a_sign_in_problem(pet):
     assert pet.brain.started == 1  # The answer is already from a conversation with the new name.
 
 
+@pytest.mark.parametrize("own_key", [True, False])
+def test_another_account_answers_from_the_next_conversation_on(pet, own_key):
+    settings.turn("api_key", not own_key)
+    pet._on_settings_closed({})
+    started = pet.brain.started
+    pet._on_settings_closed({})
+    assert pet.brain.started == started  # Nothing changed.
+    settings.turn("api_key", own_key)
+    pet._on_settings_closed({})
+    assert pet.brain.started == started + 1
+
+
+def test_another_account_does_not_lose_an_answer(pet):
+    pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    settings.turn("api_key", True)
+    pet._on_settings_closed({})
+    assert pet.brain.started == 1
+    answer(pet)
+    assert pet.voice.said
+    assert pet.brain.started == 2
+
+
+def test_a_problem_with_one_account_is_not_told_about_the_other(pet):
+    settings.turn("api_key", True)
+    pet._on_settings_closed({})
+    pet.brain.locked_out.emit(claude_code.NO_KEY)
+    assert pet.bubble.text == claude_code.NO_KEY
+    settings.turn("api_key", False)
+    pet._on_settings_closed({})
+    pet._ears_news_waits = True
+    pet._on_settings_gone()
+    assert claude_code.NO_KEY not in pet.bubble.text
+
+
 def test_the_way_to_call_has_one_chan(new_pet):
     new_pet._names["ja"] = "桜ちゃん"
     new_pet.ears.language = "ja"
@@ -1880,7 +1914,7 @@ def test_the_first_time_recording_needs_more_than_a_word(pet, monkeypatch, agree
     assert say(pet, "모모, 활동 기록 켜 줘", Wishes(record="on")) == (app.RECORD_PROBLEMS["ask"]["ko"], "")
     assert not pet.watcher.recording
     QApplication.processEvents()
-    assert asked == [(app.MAY_RECORD, app.ABOUT_RECORDING, "기록 시작")]
+    assert asked == [("활동 기록", app.MAY_RECORD, app.ABOUT_RECORDING, "기록 시작")]
     assert pet.watcher.recording is pet._recording.isChecked() is settings.is_on("record") is agrees
 
 
@@ -2064,8 +2098,8 @@ def test_only_the_button_that_says_so_agrees(monkeypatch, key, agreed):
         go, no = box.buttons()
         {"Enter": box.defaultButton(), "Escape": box.escapeButton(), "go": go}[key].click()
 
-    monkeypatch.setattr(app.QMessageBox, "exec", press)
-    assert app.sure("시작할까요?", "설명", "기록 시작") is agreed
+    monkeypatch.setattr(pet_window.QMessageBox, "exec", press)
+    assert app.sure("활동 기록", "시작할까요?", "설명", "기록 시작") is agreed
 
 
 @pytest.mark.parametrize("sure", [True, False])

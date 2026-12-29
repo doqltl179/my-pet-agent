@@ -6,7 +6,7 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import settings, settings_window
-from my_pet_agent.settings_window import SettingsWindow
+from my_pet_agent.settings_window import ABOUT_ACCOUNT, ABOUT_BILLING, SettingsWindow
 
 
 @pytest.fixture
@@ -48,6 +48,38 @@ def test_the_chosen_language_is_kept(window):
     again.show()
     assert again._language.currentData() == "ja"
     again.close()
+
+
+@pytest.mark.parametrize("agrees", [True, False])
+def test_an_api_key_is_used_only_after_the_user_reads_that_it_costs_extra(window, monkeypatch, agrees):
+    asked = []
+    monkeypatch.setattr(settings_window, "sure", lambda *about: asked.append(about) or agrees)
+    window.show()
+    assert window._accounts[False].isChecked() and not settings.is_on("api_key")
+    window._accounts[True].click()
+    assert len(asked) == 1 and ABOUT_BILLING in asked[0]
+    assert window._accounts[True].isChecked() is settings.is_on("api_key") is agrees
+    window._accounts[agrees].click()
+    window._accounts[False].click()
+    assert len(asked) == 1  # Nothing new costs extra.
+    assert window._accounts[False].isChecked() and not settings.is_on("api_key")
+    window.close()
+
+
+def test_an_account_that_cannot_be_saved_is_told(window, monkeypatch):
+    def fail(*_):
+        raise PermissionError(13, "디스크가 잠겨 있음")
+
+    monkeypatch.setattr(settings_window, "sure", lambda *_: True)
+    window.show()
+    with monkeypatch.context() as locked:
+        locked.setattr(settings, "turn", fail)
+        window._accounts[True].click()
+    assert window._accounts[False].isChecked()
+    assert "디스크가 잠겨 있음" in window._about_account.text()
+    window._accounts[True].click()
+    assert window._about_account.text() == ABOUT_ACCOUNT
+    window.close()
 
 
 def test_the_window_fits_on_the_screen_with_large_text(window):

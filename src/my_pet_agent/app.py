@@ -10,13 +10,13 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from my_pet_agent import activity, eyes, memos, models, settings
 from my_pet_agent.brain import Brain, Question, Wishes
 from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
-from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running
+from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running, sure
 from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
 from my_pet_agent.reminders_window import LOST, RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
@@ -141,7 +141,7 @@ class Pet(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.state = "idle"  # idle: dozes until called; open: hears everything; then thinking and talking.
-        self._names = settings.names()
+        self._names, self._own_key = settings.names(), settings.is_on("api_key")
         answer_to(self._names)
         self.window = PetWindow(self._names["ko"])
         self.bubble = Bubble(self.window)
@@ -190,7 +190,7 @@ class Pet(QObject):
         self._forget.timeout.connect(self.brain.start)
         self._forget_reminded = QTimer(self, singleShot=True, interval=FORGET_MS)
         self._forget_reminded.timeout.connect(self._drop_reminded)
-        self._new_topic = self._rename_after_answer = False
+        self._new_topic = self._start_after_answer = False
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
         self._check_reader = QTimer(self, interval=READER_CHECK_MS)
@@ -739,7 +739,7 @@ class Pet(QObject):
         if self._moment:
             self._end_moment()
             return
-        self._rename_after_answer = False  # The next conversation is a new one anyway.
+        self._start_after_answer = False  # The next conversation is a new one anyway.
         self._rest("Claude에 연결하지 못함")
         self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 
@@ -756,8 +756,8 @@ class Pet(QObject):
         self._show_only()  # And stay awake, so that the user can simply say it again.
 
     def _stay_open(self) -> None:
-        if self._rename_after_answer:
-            self._rename_after_answer = False
+        if self._start_after_answer:
+            self._start_after_answer = False
             self.brain.start()
         if self._talked:  # Otherwise reminders could keep an old conversation and its pictures forever.
             self._forget.start()
@@ -825,7 +825,7 @@ class Pet(QObject):
         on = self._recording.isChecked()
         if on:
             self._asks_to_record = True
-            agreed = sure(MAY_RECORD, ABOUT_RECORDING, "기록 시작")
+            agreed = sure("활동 기록", MAY_RECORD, ABOUT_RECORDING, "기록 시작")
             self._asks_to_record = False
             if not agreed:
                 self._show_signs()
@@ -872,7 +872,7 @@ class Pet(QObject):
             self.bubble.say(f"활동 요약을 열지 못했어. {problem.strerror or ''}".strip(), 8)
 
     def _delete_activity(self) -> None:
-        if not sure(DELETE_RECORDS, "되돌릴 수 없습니다.", "모두 지우기"):
+        if not sure("활동 기록", DELETE_RECORDS, "되돌릴 수 없습니다.", "모두 지우기"):
             return
         self._drop_moment()  # It came from these records.
         try:
@@ -901,6 +901,12 @@ class Pet(QObject):
         renamed = settings.names() != self._names
         if renamed:
             self._rename()
+        moved = settings.is_on("api_key") != self._own_key
+        if moved:
+            self._own_key = not self._own_key
+            self._brain_problem = None  # It was about the other account.
+        if renamed or moved:
+            self._start_over()
         if self._listening.isChecked() and (renamed or settings.language() != self._language):
             self.ears.stop()
             self._start_ears()
@@ -916,12 +922,15 @@ class Pet(QObject):
         self.window.rename(self._names["ko"])
         self._show_signs()  # The tray icon shows the name, too.
         self.brain.rename(self._names)
+
+    def _start_over(self) -> None:
+        """Only a new conversation knows a new name or uses another account."""
+        if self.state == "idle":
+            self.bubble.hide()  # It may still tell the old name, or what was wrong with the other account.
         if self.state == "thinking":  # An answer that is on its way still comes.
-            self._rename_after_answer = True
+            self._start_after_answer = True
         else:
             self.brain.start()
-        if self.state == "idle":
-            self.bubble.hide()  # It may still tell the old name.
 
     def _on_settings_gone(self) -> None:
         self._refresh()
@@ -959,18 +968,6 @@ class Pet(QObject):
         self.window.render(painter, QPoint())
         painter.end()
         return QIcon(picture)
-
-
-def sure(question: str, about: str, yes: str) -> bool:
-    box = QMessageBox(QMessageBox.Icon.Question, "활동 기록", question)
-    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)  # Asked for by voice, it would open behind.
-    box.setInformativeText(about)
-    go = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
-    no = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
-    box.setDefaultButton(no)  # Enter alone changes nothing.
-    box.setEscapeButton(no)
-    box.exec()
-    return box.clickedButton() == go
 
 
 def is_only_pet() -> bool:

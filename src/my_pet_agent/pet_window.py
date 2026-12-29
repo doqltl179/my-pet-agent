@@ -21,7 +21,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from my_pet_agent.call import is_japanese
 from my_pet_agent.motion import NOD_SECONDS, Motion, Pose, nod, still
@@ -53,6 +53,18 @@ def breakable(text: str) -> str:
 def announce(widget: QWidget, text: str) -> None:
     """Have a screen reader say text that appears without getting the focus."""
     QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(widget, text))
+
+
+def sure(title: str, question: str, about: str, yes: str) -> bool:
+    box = QMessageBox(QMessageBox.Icon.Question, title, question)
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)  # Asked for by voice, it would open behind.
+    box.setInformativeText(about)
+    go = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
+    no = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(no)  # Enter alone changes nothing.
+    box.setEscapeButton(no)
+    box.exec()
+    return box.clickedButton() == go
 
 
 def screen_reader_running() -> bool:

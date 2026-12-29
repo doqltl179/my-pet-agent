@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from my_pet_agent import claude_code, memos, reminders
+from my_pet_agent import claude_code, memos, reminders, settings
 from my_pet_agent.call import is_japanese
 from my_pet_agent.reminders import Plan
 
@@ -292,11 +292,13 @@ class Brain(QObject):
             except ValueError:
                 continue
             if event.get("type") == "system" and event.get("apiKeySource", "none") != "none":
-                self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
+                if not settings.is_on("api_key"):
+                    self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
             elif event.get("type") == "control_request":
                 self._asks.emit(chat, event.get("request_id"), event.get("request") or {})
             elif event.get("type") == "result" and event.get("is_error"):
-                self._broke.emit(chat, f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip())
+                failed = f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip()
+                self._broke.emit(chat, claude_code.key_problem(event) or failed)
             elif event.get("type") == "result":
                 self._replied.emit(chat, event.get("result") or "")
         self._broke.emit(chat, CUT_OFF)
