@@ -22,6 +22,8 @@ EARLIER_STEPS = 100
 QUIET_STEPS = 4
 STEPS_PER_LETTER = 6  # Korean needs about 2.5 model steps per syllable; more than this is a runaway clip.
 
+HUSH = ""  # Sent in place of a text, it ends what is being said and drops what still waits.
+
 START_SECONDS = 1.0  # An answer stays as loud as its first second of speech.
 LOUDNESS_SECONDS = 1.0  # Two thirds of a change are made up for after this much speech.
 MOST_GAIN = 4.0
@@ -36,7 +38,10 @@ Keep everything the user asked for and add nothing that changes it. Answer with 
 
 
 def speak(commands, events, wav: str, wav_text: str) -> None:
-    """Say every text received. Events: loading, ready, started, level (0 to 1), finished, failed."""
+    """Say every text received. Events: loading, ready, started, level (0 to 1), finished, failed.
+
+    Every text gets its own "finished", also when a HUSH kept it from being said.
+    """
     try:
         model = _load(models.TALK, events)
 
@@ -45,11 +50,37 @@ def speak(commands, events, wav: str, wav_text: str) -> None:
         ):  # The first run prepares the model and is slow, so nobody hears it.
             pass
         events.put(("ready", None))
-        while (text := commands.get()) is not None:
-            _play(_even(_say(model, text, wav, wav_text)), events)
+        orders = _Orders(commands)
+        while (text := orders.next()) is not None:
+            _play(_even(_say(model, text, wav, wav_text)), events, orders.hushed)
     except Exception as error:
         traceback.print_exc()
         events.put(("failed", _explain(error)))
+
+
+class _Orders:
+    """The texts to say. They are read while the pet still speaks, so a HUSH works at once."""
+
+    def __init__(self, commands) -> None:
+        self._texts: queue.Queue = queue.Queue()
+        self._hushes = self._hushes_before = 0  # So far, and when the current text came.
+        threading.Thread(target=self._read, args=(commands,), daemon=True).start()
+
+    def _read(self, commands) -> None:
+        text = HUSH
+        while text is not None:
+            text = commands.get()
+            if text == HUSH:
+                self._hushes += 1
+            else:
+                self._texts.put((text, self._hushes))
+
+    def next(self) -> str | None:
+        text, self._hushes_before = self._texts.get()
+        return text
+
+    def hushed(self) -> bool:
+        return self._hushes > self._hushes_before
 
 
 def design(commands, events, description: str, line: str, out: str) -> None:
@@ -179,8 +210,8 @@ def _even(chunks):
         yield chunk, rate
 
 
-def _play(chunks, events) -> None:
-    """Play chunks while later ones are still being made."""
+def _play(chunks, events, hushed=lambda: False) -> None:
+    """Play chunks while later ones are still being made, but no more of them once `hushed` says so."""
     import numpy as np
     import sounddevice
 
@@ -191,6 +222,8 @@ def _play(chunks, events) -> None:
         try:
             first, rate = waiting.get()
             if first is None:
+                if not problems:  # Hushed before the first sound.
+                    events.put(("finished", None))
                 return
             piece = rate // 20
             with sounddevice.OutputStream(
@@ -198,8 +231,10 @@ def _play(chunks, events) -> None:
             ) as speaker:
                 events.put(("started", None))
                 chunk = first
-                while chunk is not None:
+                while chunk is not None and not hushed():
                     for at in range(0, len(chunk), piece):
+                        if hushed():
+                            break
                         part = chunk[at : at + piece]
                         speaker.write(part.reshape(-1, 1))
                         events.put(("level", min(1.0, float(np.sqrt(np.mean(part**2))) * 6)))
@@ -212,7 +247,9 @@ def _play(chunks, events) -> None:
     player = threading.Thread(target=write)
     player.start()
     try:
-        for chunk, rate in chunks:
+        for chunk, rate in chunks if not hushed() else ():
+            if hushed():
+                break
             waiting.put((chunk, rate))
     except Exception as error:
         problems.append(error)
