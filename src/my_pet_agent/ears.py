@@ -28,7 +28,8 @@ PC_PAUSE_SECONDS = 0.4  # A speaker in a video does not wait for anybody, so wha
 # is still speaking: first after so long, then again and again. It is cut where a sentence has ended.
 FIRST_LOOK_SECONDS, NEXT_LOOK_SECONDS = 2.5, 1
 GONE_ON_SECONDS = 0.7  # The recognizer always ends with a mark, so one that is newer than this means nothing.
-COMMA_SECONDS, ANYWHERE_SECONDS = 4, 8  # A sentence that goes on for longer is cut there.
+COMMA_SECONDS, ANYWHERE_SECONDS = 4, 8
+TWICE_SECONDS = 0.7  # Heard again after a cut between two words, or the first words after it often get lost.
 # The detector cuts quiet edges off, so the recognizer also gets a little of the sound around the sentence.
 BEFORE, AFTER = int(0.3 * RATE), int(0.5 * RATE)
 HISTORY = 25 * RATE
@@ -163,23 +164,34 @@ def first_sentences(words: list[str], times: list[float], seconds: float) -> tup
     """
     over = seconds - GONE_ON_SECONDS
     old = [time for time in times if time <= over]
-    ends = [at for at in range(len(old)) if words[at].strip() in tuple(".?!。？！")]
+    marks = {at: words[at].strip() for at in range(len(old)) if not _inside(words, at)}
+    ends = [at for at, mark in marks.items() if mark in tuple(".?!。？！")]
     if not ends and seconds >= COMMA_SECONDS:  # But "So today," is not worth a part of its own.
-        ends = [
-            at
-            for at in range(len(old))
-            if words[at].strip() in tuple(",、，") and 2 * old[at] > COMMA_SECONDS
-        ]
+        ends = [at for at, mark in marks.items() if mark in tuple(",、，") and 2 * old[at] > COMMA_SECONDS]
     if ends:
         return "".join(words[: ends[-1] + 1]), old[ends[-1]]
     if seconds < ANYWHERE_SECONDS:
         return "", 0
     if not old:
         return "", over
-    # The longest time between two words is where a pause is most likely.
+    # Nobody tells when a word ends. The longest time from one to the next is the best guess for a pause.
     old.append(over)
-    after = max(range(1, len(old)), key=lambda at: old[at] - old[at - 1])
-    return "".join(words[:after]), (old[after - 1] + old[after]) / 2
+    late = [at for at in range(1, len(old)) if 2 * old[at] > ANYWHERE_SECONDS]
+    after = max(
+        [at for at in late if at == len(words) or not _inside(words, at)] or late,
+        key=lambda at: old[at] - old[at - 1],
+    )
+    return "".join(words[:after]), old[after] - TWICE_SECONDS
+
+
+def _inside(words: list[str], at: int) -> bool:
+    """Whether this belongs to the word before it, like the point of "3.5", "example.com" and "Dr."."""
+    if words[at] in (".", ","):
+        before, after = "".join(words[: at + 1]), "".join(words[at + 1 : at + 2])
+        if re.search(r"\b(?:[MD]rs?|Ms|[A-Z])\.$", before):
+            return True
+        return re.search(r"\d[.,]\d|\w\.[a-z]", before[-2:] + after) is not None
+    return re.match(r"[a-z0-9']", words[at]) is not None
 
 
 def _korean(name: str, progress: models.Progress) -> sherpa_onnx.OfflineRecognizer:
