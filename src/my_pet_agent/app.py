@@ -775,11 +775,14 @@ class Pet(QObject):
         self.voice.send(text)
 
     def _stop_talking(self) -> None:
-        """The user has heard enough. Then it goes on as if the pet had said all of it."""
+        """The user has heard enough. Then it goes on as if the pet had said all of it.
+
+        What it did is done, so the bubble still tells that.
+        """
         if self.state != "talking":
             return
-        self._answer = self._memo = ""
-        self.bubble.hide()
+        self._answer, self._memo, self._answer_seconds = "", self._memo.strip(), 0
+        self.bubble.say(self._memo, reading_seconds(self._memo), aloud=True)
         if self._unsaid:
             self.voice.send(HUSH)
 

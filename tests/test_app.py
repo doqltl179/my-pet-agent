@@ -928,6 +928,24 @@ def test_without_a_voice_stopping_only_hides_the_answer(pet):
     assert pet.state == "open"
 
 
+@pytest.mark.parametrize("voice", [True, False])
+def test_stopping_still_shows_what_the_pet_did(pet, voice):
+    if not voice:
+        pet.voice.event.emit("failed", "")
+    pet.ears.heard.emit("모모야, 우유 사라고 적어 줘", "ko")
+    pet.brain.wished.emit("응, 우유 말이지! 우유는…", Wishes("우유"))
+    if voice:
+        pet.voice.event.emit("started", None)
+    click(pet)
+    assert pet.bubble.isVisible() and pet.bubble.text == "메모: 우유"
+    if voice:
+        pet.voice.event.emit("finished", None)
+    assert pet.bubble.isVisible() and pet.bubble.text == "메모: 우유"
+    assert pet.bubble._hide.interval() == app.reading_seconds("메모: 우유") * 1000
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
 def test_a_search_without_a_voice_is_only_shown(pet, monkeypatch):
     said = []
     monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text))
