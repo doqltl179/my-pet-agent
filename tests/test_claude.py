@@ -185,6 +185,27 @@ def hear(events: list[dict]) -> list[str]:
     return failures
 
 
+def test_translating_uses_no_tools_and_the_same_account(monkeypatch, tmp_path):
+    accounts, started = [], []
+    monkeypatch.setattr(claude_code, "HOME", tmp_path)
+    monkeypatch.setattr(claude_code, "sign_in_problem", accounts.append)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda command, env, **_: started.append((command, env, os.listdir(tmp_path)))
+    )
+    claude_code.open_chat("너는 모모야.", False)
+    claude_code.open_translation("You are an interpreter.", True)
+    assert accounts == [False, True]
+    (_, talks, _), (command, translates, files) = started
+    assert command[command.index("--tools") + 1] == "" and "--permission-prompt-tool" not in command
+    file = command[command.index("--system-prompt-file") + 1]
+    with open(file, encoding="utf-8") as prompt:
+        assert prompt.read() == "You are an interpreter."
+    assert len([name for name in files if "prompt" in name]) == 2  # Each has its own, as both can start.
+    assert (claude_code.KEY in talks, claude_code.KEY in translates) == (False, True)
+    # Answers are only told late while Claude Code sums them up for itself.
+    assert talks["CLAUDE_CODE_CLASSIFIER_SUMMARY"] == translates["CLAUDE_CODE_CLASSIFIER_SUMMARY"] == "0"
+
+
 def test_no_question_goes_to_an_account_the_user_turned_away_from(monkeypatch):
     opened = []
     monkeypatch.setattr(threading.Thread, "start", lambda thread: opened.append(brain.own_key))
@@ -560,6 +581,27 @@ def test_what_is_on_the_screen_cannot_switch_recording_on(talk, monkeypatch):
     assert talk("다시 켜 줘", "켰어! <record>on</record>")[1] == Wishes(record="on")
 
 
+def test_it_translates_and_remembers_at_once(talk):
+    raw = f"응! <translate> {COFFEE}"
+    said, wishes = talk("나 커피 끊었어. 그리고 이 영상 번역해 줘", raw, memories="없음")
+    update = Update([Memory("커피를 끊었다", date.today())], unasked=True)
+    assert (said, wishes) == ("응!", Wishes(update=update, translate="on"))
+    for raw in ("응! <remember>없음</remember> <translate>", "응! <remember>없음 <translate>"):
+        assert talk("이 영상 번역해 줘", raw, memories="없음") == ("응!", Wishes(translate="on"))
+
+
+def test_no_special_words_are_needed_to_translate_after_a_search_or_a_look(searcher):
+    came = []
+    searcher.wished.connect(lambda _, wishes: came.append(wishes.translate))
+    searcher.try_to_ask("이 영상 뭔지 찾아보고 무슨 말 하는지도 알려 줘")
+    searcher.use(query="영상")
+    searcher._on_replied(searcher._chat, "응! <translate>on</translate>")
+    searcher.show("cGljdHVyZQ==")
+    searcher.try_to_ask("뭐라는지 모르겠어")
+    searcher._on_replied(searcher._chat, "응! <translate>on</translate>")
+    assert came == ["on", "on"]
+
+
 def test_a_search_gets_more_time_but_only_once(searcher):
     searcher.try_to_ask("이거 조사해 줘")
     assert searcher._too_long.interval() == brain_module.ANSWER_TIMEOUT_MS
@@ -650,6 +692,15 @@ def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
         ("응, 잘게! <sleep>", ("응, 잘게!", Wishes(sleep=True))),
         ("응, 잘게! <sleep></sleep>", ("응, 잘게!", Wishes(sleep=True))),
         ("<sleep/>", (SLEEP_DONE["ko"], Wishes(sleep=True))),
+        ("응, 번역해 줄게! <translate>", ("응, 번역해 줄게!", Wishes(translate="on"))),
+        ("< Translate ></ translate >", (DONE["ko"], Wishes(translate="on"))),
+        ("응! <translate>on</translate>", ("응!", Wishes(translate="on"))),
+        ("응! <translate> OFF </translate>", ("응!", Wishes(translate="off"))),
+        ("응! <translate>ja</translate>", ("응!", Wishes(translate="ja"))),
+        ("응! <translate>off", ("응!", Wishes(translate="off"))),
+        ("그만할게! <translate>off.</translate>", ("그만할게!", Wishes(translate="off"))),
+        ("<translate>off 그만할게!", ("그만할게!", Wishes(translate="off"))),
+        ("응! </translate>", ("응!", None)),
         ("응! <memo>우유</memo><sleep>", ("응!", Wishes("우유", sleep=True))),
         ("<memo>우유</memo><sleep>", (SLEEP_DONE["ko"], Wishes("우유", sleep=True))),
         ("적었어! <memo></memo><sleep>", (MEMO_EMPTY["ko"], None)),
@@ -681,7 +732,7 @@ def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
         brain._process = SimpleNamespace(stdin=io.StringIO(), poll=lambda: 0)
         brain.ask(Question("안녕", "ko", None, False, may_look, reminders, reminded))
         text = json.loads(brain._process.stdin.getvalue().splitlines()[1])["message"]["content"][0]["text"]
-        return text.partition(", 활동 기록 꺼짐] 안녕")[0].partition("한국어로 답하기")[2]
+        return text.partition(", 활동 기록 꺼짐, 실시간 번역 꺼짐] 안녕")[0].partition("한국어로 답하기")[2]
 
     assert told("없음") == f", {REMINDERS}: 없음"
     assert told("없음") == ""
@@ -695,6 +746,13 @@ def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
     )  # It thinks so, but there is no such number.
     assert told("1번 약") == f", {REMINDERS}: 1번 약"
     brain._too_long.stop()
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_claude_knows_whether_it_translates(talk, on):
+    talk("모모야, 이제 됐어", "응!", translating=on)
+    told = talk.brain._process.stdin.getvalue()
+    assert ("실시간 번역 켜짐" in told, "실시간 번역 꺼짐" in told) == (on, not on)
 
 
 def test_claude_is_told_the_memories_only_when_they_changed(talk):

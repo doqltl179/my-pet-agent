@@ -1,4 +1,5 @@
 import queue
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -167,7 +168,7 @@ def test_every_answer_is_evened_from_the_start(monkeypatch):
     commands, events, played = queue.Queue(), queue.Queue(), []
     monkeypatch.setattr(voice, "_load", lambda *_: None)
     monkeypatch.setattr(voice, "_say", lambda model, text, wav, wav_text: iter(talk(0.3, 0.2, 0.1)))
-    monkeypatch.setattr(voice, "_play", lambda chunks, events: played.append([chunk for chunk, _ in chunks]))
+    monkeypatch.setattr(voice, "_play", lambda chunks, *_: played.append([chunk for chunk, _ in chunks]))
     for text in ("하나", "둘", None):
         commands.put(text)
     voice.speak(commands, events, "clip.wav", "말")
@@ -175,3 +176,49 @@ def test_every_answer_is_evened_from_the_start(monkeypatch):
     assert [events.get_nowait()[0] for _ in range(events.qsize())] == ["ready"]
     np.testing.assert_array_equal(first, second)
     np.testing.assert_array_equal(first, evened(talk(0.3, 0.2, 0.1))[1])
+
+
+def spoken(monkeypatch, commands, chunks):
+    """Let the voice follow the orders until they end, and return its events."""
+    monkeypatch.setattr(voice, "_load", lambda *_: None)
+    monkeypatch.setattr(voice, "_say", lambda model, text, wav, wav_text: chunks(text))
+    events = queue.Queue()
+    voice.speak(commands, events, "clip.wav", "말")
+    return [name for name, _ in (events.get_nowait() for _ in range(events.qsize())) if name != "level"]
+
+
+def test_it_stops_in_the_middle_of_an_answer(monkeypatch, speaker):
+    commands, made, played = queue.Queue(), [], []
+    answer = talk(*[0.1] * 100)
+
+    def chunks(text):
+        for chunk in answer if text in ("하나", "둘") else ():  # The first run is not heard.
+            made.append(text)
+            yield chunk
+            time.sleep(0.01)
+
+    def write(_, part):
+        played.append(part)
+        if len(played) == 3:
+            commands.put(voice.HUSH)
+            commands.put(None)
+            time.sleep(0.2)  # The order comes from another process.
+
+    monkeypatch.setattr(sounddevice.OutputStream, "write", write)
+    commands.put("하나")
+    commands.put("둘")  # It waits, and is dropped, too.
+    assert spoken(monkeypatch, commands, chunks) == ["ready", "started", "finished", "finished"]
+    assert len(played) == 3
+    assert "둘" not in made and len(made) < len(answer) / 2  # Nothing more is made, either.
+
+
+def test_a_hush_is_only_for_what_came_before_it(monkeypatch, speaker):
+    def chunks(text):
+        time.sleep(0.2)  # So the hush comes before the first sound.
+        return iter(talk(0.1))
+
+    commands = queue.Queue()
+    for text in (voice.HUSH, "하나", voice.HUSH, voice.HUSH, "둘", None):
+        commands.put(text)
+    assert spoken(monkeypatch, commands, chunks) == ["ready", "finished", "started", "finished"]
+    assert sum(part for part in speaker.happened if isinstance(part, int)) == RATE

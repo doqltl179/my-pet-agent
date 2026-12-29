@@ -13,7 +13,7 @@ MOST = 50  # All of them go to Claude with every conversation.
 OVER = timedelta(days=14)  # So long after its day, something that was coming up is forgotten.
 OLD = timedelta(days=60)  # "These days" may not be true any more.
 # Claude may forget to close them. Then they end where the next one begins.
-NEXT = r"(?=</?(?:remember|forget|memo|remind|unremind|record|sleep|look|say)\b)"
+NEXT = r"(?=</?(?:remember|forget|memo|remind|unremind|record|sleep|translate|look|say)\b)"
 REMEMBER, FORGET = (
     re.compile(rf"<{tag}[^<>]*>(.*?)(?:</(?:remember|forget)>|{NEXT}|$)", re.DOTALL | re.IGNORECASE)
     for tag in ("remember", "forget")

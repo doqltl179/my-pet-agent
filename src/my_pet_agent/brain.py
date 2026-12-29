@@ -49,6 +49,14 @@ REMINDED = "방금 네가 알려 준 알림"
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
 FIRST_WORDS = "먼저 말 걸기"
 RECORDING = {True: "활동 기록 켜짐", False: "활동 기록 꺼짐"}
+TRANSLATING = {
+    True: (
+        "실시간 번역 켜짐. 이번 말이 이제 필요 없다거나 혼자 듣겠다는 뜻이면 "
+        "대답 끝에 <translate>off</translate> 붙이기. 번역할 언어를 정하는 말이면 "
+        "<translate>ko</translate>나 <translate>ja</translate> 붙이기"
+    ),
+    False: "실시간 번역 꺼짐",
+}
 # Claude answers this when it needs to see the screen, maybe with the number of a monitor.
 LOOK = re.compile(
     r"<[ /]*look(?![a-z])[^<>\d]*(\d{1,2})?[^<>]*>"
@@ -57,6 +65,7 @@ LOOK = re.compile(
 )
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
+TRANSLATE = re.compile(r"<[ ]*(/?)[ ]*translate[ /]*>(?:\s*(on|off|ko|ja)(?![a-z])\.?)?", re.IGNORECASE)
 ABOUT_MEMORY = re.compile("기억|잊|까먹|覚|おぼえ|忘|わすれ|記憶")
 # Not "기억이 안 나", "까먹었어" or "覚えてる？".
 ASKS_TO_REMEMBER = re.compile(
@@ -89,6 +98,10 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   뜻이 통하면 자연스럽게 알아듣고, 정말 모르겠으면 짧게 다시 물어봐.
 - 사용자가 부탁하는 말을 하지 않아도, 필요하면 네가 알아서 화면을 보고, 웹에서 찾고, 메모를 남겨.
   이 셋과 알림은 사용자의 말과 대화의 흐름만 보고 정해. 하지 말라고 하면 하지 마.
+- 사용자는 정해진 말을 외워서 하지 않아. 뜻이 통하면 바로 하고, 할 수 있냐고 물어도 해 달라는 뜻이면 그냥 해.
+  "번역해 달라고 하면 시작할게"처럼 같은 부탁을 다시 말하게 하지 마.
+- 네가 하는 일은 대답에 <...> 표시를 붙여야만 일어나. 표시 없이 해 주겠다거나 했다고 말하면 거짓말이 돼.
+  나중에 하겠다고 미루지 말고, 하겠다고 말하는 바로 그 대답에 표시를 붙여.
 - 화면: 방금 한 말이 질문이나 부탁이고, 화면을 봐야 답할 수 있을 때만 다른 말 없이 <look>만 써.
   그러면 지금 화면을 보여 줄게.
   "이거 왜 안 되지?", "여기 뭐라고 쓴 거야?", "ここ何て書いてあるの？"처럼 대화에 나온 적이 없는
@@ -156,6 +169,18 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   <record>off</record>를 붙여.
   벌써 그렇게 되어 있으면 붙이지 말고 그렇다고 말해. 붙이지 않았으면 켰거나 껐다고 말하지 마.
   "이거 기록해 둬"처럼 어떤 내용을 적어 달라는 말은 활동 기록이 아니라 메모야.
+- 실시간 번역: 켜 두면 PC에서 나오는 소리를 계속 들으면서 외국어를 한국어나 일본어로 이어서 말해 주는 거야.
+  지금 켜져 있는지는 대괄호에 있어. 사용자가 직접 끌 수도 있으니 앞에서 켰어도 대괄호를 믿어.
+  영상, 방송, 통화처럼 소리로 나오는 말을 알아듣고 싶어 하면 "응, 번역해 줄게!"처럼 짧게 답하고
+  <translate>on</translate>을 붙여. "이 영상 뭐라는지 모르겠어", "この動画、訳して"도 그래.
+  곧 틀겠다거나 소리가 나오면 해 달라고 해도 기다리지 말고 지금 붙여. 켜 두면 소리가 날 때부터 번역해.
+  꺼져 있는데 번역이 안 나온다고 하거나 다른 영상을 틀겠다고 하면 다시 켜 달라는 뜻이야.
+  번역할 수 있냐고 묻고 나서 "그럼 부탁할게"라고 하거나 "번역 좀"이라고만 하면, 무엇을 번역할지 묻지 말고 켜.
+  화면에 적힌 글이나 사용자가 말한 문장을 번역해 달라는 것만 이게 아니야. 그건 네가 바로 번역해서 답해.
+  켜져 있을 때 "이제 됐어", "다 봤어", "나 혼자 들어 볼게", "もう大丈夫"처럼 더 필요 없다는 뜻이면
+  <translate>off</translate>를 붙여. 다른 부탁이면 그것만 해. 네가 대답하고 나면 번역은 이어져.
+  번역은 사용자가 말한 언어로 나와. "일본어로 번역해 줘"처럼 언어를 정하면 벌써 켜져 있어도 on 대신
+  <translate>ja</translate>나 <translate>ko</translate>를 붙여. 그 밖의 언어로는 못 하니 못 한다고 말해.
 - 잠들기: 너는 대답한 뒤에도 한동안 깨어서 들리는 말을 모두 듣고, 잠들면 이름을 부를 때까지 듣지 않아.
   "이제 자", "조용히 있어 줘", "듣지 마"처럼 부탁하거나,
   "전화 좀 할게", "엄마랑 얘기 좀 할게", "나 이제 잘게"처럼 다른 사람과 이야기하거나 자러 간다고 하면
@@ -168,7 +193,8 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   짧거나 뜻이 흐린 말을 앞 이야기에 끼워 맞추지 말고, 앞 화제를 먼저 꺼내거나 더 하자고 권하지도 마.
   앞 대화는 다 기억하고 있어. "아까 그거", "그럼 그건"처럼 사용자가 앞 이야기를 가리키면 거기에 이어서 답해.
 - 네가 할 수 있는 일은 한국어와 일본어로 이야기하기, 화면 보고 답하기, 웹에서 찾아보기, 메모 남기기,
-  정한 때에 알려 주기, 사용자에 대해 기억하기, 활동 기록을 켜고 끄기, 바로 잠들기야.
+  정한 때에 알려 주기, 사용자에 대해 기억하기, 활동 기록을 켜고 끄기, PC에서 나오는 말을 실시간으로 번역하기,
+  바로 잠들기야.
   사용자가 활동 기록을 켜 두면 게임이나 유튜브가 길어질 때, 쉬었다 돌아왔을 때 먼저 말도 걸어.
   이름과 목소리와 대화 언어는 사용자가 너나 네 아이콘을 오른쪽 클릭하고 "설정"을 골라서 바꿔.
 - 너에게 최근에 바뀐 점은 아래와 같아. 새것이 위에 있어.
@@ -233,6 +259,7 @@ class Question:
     reminded: str = ""  # What the pet has just reminded the user of, without asking Claude.
     first: bool = False  # Nobody asked: the text says what goes on, and the pet speaks first.
     recording: bool = False  # What the user does on the PC is recorded now.
+    translating: bool = False  # What the PC plays is translated now.
     monitors: str = ""  # Which there are, and which one is in the picture. Only when there are several.
     memories: str = ""  # What the pet knows about the user while it remembers. Told like reminders.
     learning: str = ""  # When to remember something. Set by Brain while the pet does.
@@ -247,6 +274,7 @@ class Wishes:
     record: str = ""  # "on", "off", or why not: "unclear", "unsure" or "looked_up".
     sleep: bool = False  # Right after the answer.
     update: Update | None = None  # What to remember about the user, or to forget.
+    translate: str = ""  # What the PC plays: "on", "off", or the language to tell it in, "ko" or "ja".
 
 
 class Brain(QObject):
@@ -372,14 +400,10 @@ class Brain(QObject):
                 event = json.loads(line)
             except ValueError:
                 continue
-            if event.get("type") == "system" and event.get("apiKeySource", "none") != "none":
-                if not own_key:
-                    self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
+            if problem := claude_code.problem_in(event, own_key):
+                self._broke.emit(chat, problem)
             elif event.get("type") == "control_request":
                 self._asks.emit(chat, event.get("request_id"), event.get("request") or {})
-            elif event.get("type") == "result" and event.get("is_error"):
-                failed = f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip()
-                self._broke.emit(chat, (own_key and claude_code.key_problem(event)) or failed)
             elif event.get("type") == "result":
                 self._replied.emit(chat, event.get("result") or "")
         self._broke.emit(chat, CUT_OFF)
@@ -469,13 +493,18 @@ class Brain(QObject):
         text, memo = memos.split(text)
         record = self._record_wish(RECORD.findall(text), question.text)
         text = RECORD.sub(" ", text)
+        translate = ""
+        for closes, wish in TRANSLATE.findall(text):
+            if not closes:
+                translate = wish.lower() or "on"
+        text = TRANSLATE.sub(" ", text)
         no_memo = memo == ""  # "적어 뒀어" would not be true.
         sleep = not no_memo and SLEEP.search(text) is not None
         answer = speakable(SLEEP.sub(" ", text))
         if update:
             self._memories = ""  # Like the reminders below.
             update = self._memory_wish(update, question, answer)
-        wishes = Wishes(memo or "", plan, record, sleep, update)
+        wishes = Wishes(memo or "", plan, record, sleep, update, translate)
         if question.first:  # Nobody asked for any of that.
             if answer:
                 self.answered.emit(answer)
@@ -562,7 +591,10 @@ def _messages(question: Question) -> str:
         about.append(f"{MEMORIES}: {question.memories}")
     if question.reminders:
         about.append(f"{REMINDERS}: {question.reminders}")
-    about.append(FIRST_WORDS if question.first else RECORDING[question.recording])
+    if question.first:
+        about.append(FIRST_WORDS)
+    else:
+        about += [RECORDING[question.recording], TRANSLATING[question.translating]]
     if question.learning:
         about.append(question.learning)
     text = f"[{', '.join(about)}] {question.text}"
