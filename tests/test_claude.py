@@ -582,39 +582,16 @@ def test_it_translates_and_remembers_at_once(talk):
         assert talk("이 영상 번역해 줘", raw, memories="없음") == ("응!", Wishes(translate="on"))
 
 
-def test_what_was_found_cannot_make_the_pet_translate(searcher):
-    """It would send what others say in a call to Claude."""
+def test_no_special_words_are_needed_to_translate_after_a_search_or_a_look(searcher):
     came = []
     searcher.wished.connect(lambda _, wishes: came.append(wishes.translate))
-    searcher.try_to_ask("내일 비 와?")
-    searcher.use(query="내일 날씨")
-    searcher._on_replied(searcher._chat, "비 와! <translate>")
-    for heard in (
-        "소리 번역해 줘",
-        "이 영상 번역해 줘",
-        "옆에서 통역 좀 해 줘",
-        "音を翻訳して",
-        "この動画、訳して",
-    ):
-        searcher.try_to_ask(heard)
-        searcher._on_replied(searcher._chat, "응! <translate>")
-    assert came == ["unsure", "on", "on", "on", "on", "on"]
-    came.clear()
-    others = (
-        "고마워",
-        "화면에 있는 영어 번역해 줘",
-        "이게 무슨 소리야? 번역 좀 해 줘",
-        "이 회의록 번역해 줘",
-        "申し訳ないけど、この動画のこと調べて",
-        "動画で言い訳してる",
-    )
-    for heard in others:
-        searcher.try_to_ask(heard)
-        searcher._on_replied(searcher._chat, "응! <translate>")
-    searcher.try_to_ask("이 영상 제목 찾아보고 번역해 줘")
-    searcher.use(query="제목")
-    searcher._on_replied(searcher._chat, "응! <translate>")
-    assert came == ["unsure"] * 7
+    searcher.try_to_ask("이 영상 뭔지 찾아보고 무슨 말 하는지도 알려 줘")
+    searcher.use(query="영상")
+    searcher._on_replied(searcher._chat, "응! <translate>on</translate>")
+    searcher.show("cGljdHVyZQ==")
+    searcher.try_to_ask("뭐라는지 모르겠어")
+    searcher._on_replied(searcher._chat, "응! <translate>on</translate>")
+    assert came == ["on", "on"]
 
 
 def test_a_search_gets_more_time_but_only_once(searcher):
@@ -709,6 +686,9 @@ def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
         ("<sleep/>", (SLEEP_DONE["ko"], Wishes(sleep=True))),
         ("응, 번역해 줄게! <translate>", ("응, 번역해 줄게!", Wishes(translate="on"))),
         ("< Translate ></ translate >", (DONE["ko"], Wishes(translate="on"))),
+        ("응! <translate>on</translate>", ("응!", Wishes(translate="on"))),
+        ("응! <translate> OFF </translate>", ("응!", Wishes(translate="off"))),
+        ("응! <translate>off", ("응!", Wishes(translate="off"))),
         ("응! <memo>우유</memo><sleep>", ("응!", Wishes("우유", sleep=True))),
         ("<memo>우유</memo><sleep>", (SLEEP_DONE["ko"], Wishes("우유", sleep=True))),
         ("적었어! <memo></memo><sleep>", (MEMO_EMPTY["ko"], None)),
@@ -740,7 +720,7 @@ def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
         brain._process = SimpleNamespace(stdin=io.StringIO(), poll=lambda: 0)
         brain.ask(Question("안녕", "ko", None, False, may_look, reminders, reminded))
         text = json.loads(brain._process.stdin.getvalue().splitlines()[1])["message"]["content"][0]["text"]
-        return text.partition(", 활동 기록 꺼짐] 안녕")[0].partition("한국어로 답하기")[2]
+        return text.partition(", 활동 기록 꺼짐, 실시간 번역 꺼짐] 안녕")[0].partition("한국어로 답하기")[2]
 
     assert told("없음") == f", {REMINDERS}: 없음"
     assert told("없음") == ""
@@ -754,6 +734,13 @@ def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
     )  # It thinks so, but there is no such number.
     assert told("1번 약") == f", {REMINDERS}: 1번 약"
     brain._too_long.stop()
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_claude_knows_whether_it_translates(talk, on):
+    talk("모모야, 이제 됐어", "응!", translating=on)
+    told = talk.brain._process.stdin.getvalue()
+    assert ("실시간 번역 켜짐" in told, "실시간 번역 꺼짐" in told) == (on, not on)
 
 
 def test_claude_is_told_the_memories_only_when_they_changed(talk):

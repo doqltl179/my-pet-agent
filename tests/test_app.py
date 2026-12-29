@@ -65,6 +65,7 @@ class FakeBrain(QObject):
         self.remembers = None
         self.first = []
         self.recording = []
+        self.translating = []
         self.shown = []
         self.monitors = []
         self.forgotten = 0
@@ -92,6 +93,7 @@ class FakeBrain(QObject):
         self.memories.append(question.memories)
         self.first.append(question.first)
         self.recording.append(question.recording)
+        self.translating.append(question.translating)
         self.monitors.append(question.monitors)
 
     def show(self, picture, monitors="", may_look=False):
@@ -2428,22 +2430,14 @@ def test_the_conversation_decides_the_language(pet):
     assert "同時通訳" in pet._memo and "止めて" in pet._memo
 
 
-def test_when_claude_may_have_read_it_somewhere_nothing_starts(pet):
-    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
-    pet.brain.wished.emit("응!", Wishes(translate="unsure"))
-    assert not Translating(pet).on
-    assert pet.voice.said == [app.NOT_SURE_TO_TRANSLATE["ko"]]
-
-
-def test_only_a_request_to_stop_reaches_the_pet_while_it_translates(pet, live):
+def test_only_a_request_to_stop_and_calls_reach_the_pet_while_it_translates(pet, live):
     live.plays("Hello.")
     live.becomes("안녕하세요.")
     live.voice("started")
     assert not pet.ears.covered  # Also while it speaks.
     asked = len(pet.brain.asked)
-    for text in ("오늘 저녁 뭐 먹지?", "모모야, 뭐 해?", "모모야"):
-        pet.ears.heard.emit(text, "ko")
-    assert live.on and len(pet.brain.asked) == asked
+    pet.ears.heard.emit("오늘 저녁 뭐 먹지?", "ko")  # The speakers may have said it.
+    assert live.on and len(pet.brain.asked) == asked and pet.voice.said == ["안녕하세요."]
     pet.ears.heard.emit("멈춰!", "ko")
     assert not live.on
     assert pet.voice.said == ["안녕하세요.", app.HUSH]
@@ -2456,6 +2450,100 @@ def test_only_a_request_to_stop_reaches_the_pet_while_it_translates(pet, live):
     live.voice("started", "finished")
     finish(pet._listen_again)
     assert pet.state == "open"
+
+
+def test_a_call_is_answered_in_between(pet, live):
+    live.plays("One.")
+    live.becomes("하나.")
+    live.voice("started")
+    pet.ears.heard.emit("모모야, 사과가 일본어로 뭐야?", "ko")
+    assert pet.voice.said == ["하나.", app.HUSH] and pet.state == "thinking"
+    assert pet.brain.asked[-1] == "모모야, 사과가 일본어로 뭐야?" and pet.brain.translating[-1]
+    live.plays("Two.")
+    live.becomes("둘.")
+    live.voice("finished")  # Of what was cut off.
+    pet.brain.answered.emit("링고야!")
+    live.voice("started", "finished")
+    assert pet.voice.said[2:] == ["링고야!"] and live.on
+    finish(pet._listen_again)
+    assert pet.state == "translating" and pet.voice.said[3:] == ["둘."]
+
+
+@pytest.mark.parametrize("sleeps", [False, True])
+def test_claude_understands_that_it_is_enough(pet, live, sleeps):
+    pet.ears.heard.emit("모모야, 고마워 다 봤어", "ko")
+    pet.brain.wished.emit("응!", Wishes(translate="" if sleeps else "off", sleep=sleeps))
+    assert not live.on
+    live.voice("started")
+    assert pet.bubble.text == ("응!" if sleeps else "응!\n\n실시간 번역: 꺼짐")
+    live.voice("finished")
+    finish(pet._listen_again)
+    assert pet.state == ("idle" if sleeps else "open")
+
+
+def test_a_wish_for_what_is_so_already_changes_nothing(pet, live):
+    live.plays("One.")
+    pet.ears.heard.emit("모모야, 다른 영상 틀게", "ko")
+    pet.brain.wished.emit("응!", Wishes(translate="on"))
+    assert live.on and pet._memo == ""
+    live.becomes("하나.")  # What it heard before is not lost.
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.voice.said == ["응!", "하나."]
+    pet.window.clicked.emit()
+    pet.ears.heard.emit("모모야, 번역 그만해도 돼", "ko")
+    pet.brain.wished.emit("응!", Wishes(translate="off"))
+    assert not live.on and pet._memo == ""
+
+
+def test_after_only_its_name_it_listens_before_it_goes_on(pet, live):
+    pet._quiet_until = datetime.max  # Whoever calls it wants it to listen.
+    pet.ears.heard.emit("모모야", "ko")
+    assert pet.state == "open" and live.on and pet._talk_on.interval() == app.TALK_ON_TRANSLATING_MS
+    live.plays("One.")
+    live.becomes("하나.")
+    finish(pet._greet)
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.state == "open" and pet.voice.said == [app.GREETING["ko"]]
+    pet.ears.heard.emit("이제 안 해도 돼", "ko")  # Without the name.
+    assert pet.brain.asked[-1] == "이제 안 해도 돼" and pet.brain.translating[-1]
+    pet.brain.answered.emit("응!")
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.state == "translating" and pet.voice.said[-1] == "하나."
+
+
+def test_it_goes_on_when_nobody_says_more(pet, live):
+    pet.ears.heard.emit("모모야", "ko")
+    pet._greet.stop()
+    finish(pet._talk_on)
+    assert live.on and pet.state == "translating"
+    pet._remind([reminder(minutes=0)], datetime.now())
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.state == "translating"  # Nobody called this time.
+    pet.ears.heard.emit("모모야", "ko")
+    pet.ears.heard.emit("멈춰", "ko")
+    assert not live.on and pet.state == "idle"
+
+
+@pytest.mark.parametrize("wishes", [None, Wishes(memo="우유")])
+def test_it_waits_for_what_it_asked_about(pet, live, wishes):
+    pet.ears.heard.emit("모모야, 알림 맞춰 줘", "ko")
+    if wishes:
+        pet.brain.wished.emit("언제 알려 줄까?", wishes)
+    else:
+        pet.brain.answered.emit("언제 알려 줄까?")
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.state == "open" and live.on
+
+
+def test_a_call_after_a_long_translation_is_a_new_topic(pet, live, monkeypatch):
+    monkeypatch.setattr(pet._forget, "remainingTime", lambda: app.FORGET_MS - app.NEW_TOPIC_MS - 1)
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    assert pet.brain.new_topics[-1]
 
 
 def test_a_click_stops_it(pet, live):
