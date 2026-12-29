@@ -10,15 +10,18 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from my_pet_agent import activity, eyes, memos, models, settings
 from my_pet_agent.brain import Brain, Question, Wishes
 from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
+from my_pet_agent.memories import Memories, Update
+from my_pet_agent.memories import describe as describe_memory
+from my_pet_agent.memories_window import MemoriesWindow
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running, sure
 from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
-from my_pet_agent.reminders_window import LOST, RemindersWindow
+from my_pet_agent.reminders_window import RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.watcher import FREE, Moment, Watcher
@@ -82,9 +85,48 @@ RECORD_PROBLEMS = {
         "ja": "今は止めたけど保存できなくて、設定を閉じたり私をつけ直したりすると、また記録しちゃうよ。",
     },
 }
+MEMORY = {"ko": "기억", "ja": "覚えたこと"}
+MEMORY_GONE = {"ko": "잊은 기억", "ja": "忘れたこと"}
+MEMORY_PROBLEMS = {
+    "private": {
+        "ko": "전화번호나 카드 번호, 비밀번호 같은 건 기억하지 않아.",
+        "ja": "電話番号やカード番号、パスワードみたいなものは覚えないよ。",
+    },
+    "unknown": {
+        "ko": "그 기억을 찾지 못했어. 무엇을 잊을까?",
+        "ja": "その記憶が見つからなかったよ。何を忘れようか？",
+    },
+    "off": {
+        "ko": "지금은 기억하기가 꺼져 있어. 켜려면 나를 오른쪽 클릭해서 '기억'의 '기억하기'를 골라 줘.",
+        "ja": "今は覚えないことになってるよ。私を右クリックして、「기억」の「기억하기」を選んでね。",
+    },
+    "looked_up": {
+        "ko": "웹에서 찾아본 다음이라 기억은 그대로 뒀어. 다시 말해 줄래?",
+        "ja": "ウェブで調べたあとだから、記憶はそのままだよ。もう一度言ってくれる？",
+    },
+    "unsure": {
+        "ko": "화면이나 웹을 본 뒤라 기억은 그대로 뒀어. '기억해 줘'라고 말하면 기억할게.",
+        "ja": "画面やウェブを見たあとだから、記憶はそのままだよ。「覚えて」って言ってくれたら覚えるね。",
+    },
+    "unsaved": {"ko": "기억을 저장하지 못했어.", "ja": "記憶を保存できなかったよ。"},
+}
+MAY_REMEMBER = "대화에서 들은 것을 기억할까요?"
+ABOUT_REMEMBERING = (
+    "불러 달라는 이름, 취향, 요즘 하는 일, 다가오는 일처럼 이야기하다 들은 것을 펫이 스스로 골라 "
+    "이 PC에 글로 저장합니다. 암호화하지는 않습니다.\n\n"
+    "기억할 때마다 말풍선에 보여 줍니다. 펫은 누가 말하는지 구별하지 못해서, "
+    "곁에 있는 사람의 말을 기억할 수도 있습니다.\n\n"
+    "켜 두면 펫과 이야기할 때 기억 목록을 Claude로 보냅니다. "
+    "기억은 말로, 또는 '기억 보기'에서 언제든 지울 수 있습니다."
+)
+REMEMBERING = "이제 들려준 이야기를 기억할게."
+NOT_REMEMBERING = "이제 기억하지 않을게. 그동안의 기억은 '기억 보기'에서 지울 수 있어."
+NOT_TURNED_ON = "기억하기를 켜지 못했어."
+NOT_TURNED_OFF = "지금은 껐지만 저장을 못 해서, 나를 다시 켜면 또 기억할 거야."
 LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
-REMINDER_LINES = 5  # The bubble shows no more of them.
+LIST_LINES = 5  # The bubble shows no more of them.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
+TIDY_MS = 60 * 60 * 1000
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
 REMINDER_WAIT_SECONDS = 60  # The pet may still be getting ready. Later the bubble has to do.
 QUIET = timedelta(hours=6)  # Long enough for guests. The next morning the pet may speak first again.
@@ -137,6 +179,12 @@ def reading_seconds(text: str) -> float:
     return 3 + len(text) / (4 if is_japanese(text) else 8)
 
 
+def _open(window: QWidget) -> None:
+    window.show()
+    window.raise_()
+    window.activateWindow()
+
+
 class Pet(QObject):
     def __init__(self) -> None:
         super().__init__()
@@ -152,6 +200,8 @@ class Pet(QObject):
         self.settings = SettingsWindow()
         self.reminders = Reminders()
         self.reminder_list = RemindersWindow(self.reminders)
+        self.memories = Memories()
+        self.memory_list = MemoriesWindow(self.memories)
         self._ears_ready = self._voice_ready = self._greeted = False
         self._ears_news_waits = False
         self._watching = False  # It sees the screen with every question until it falls asleep.
@@ -199,6 +249,9 @@ class Pet(QObject):
         self._check_reminders = QTimer(self, interval=1000)
         self._check_reminders.timeout.connect(self._look_for_reminders)
         self._check_reminders.start()
+        self._tidy = QTimer(self, interval=TIDY_MS)
+        self._tidy.timeout.connect(self.memories.drop_what_is_over)
+        self._tidy.start()
 
         self.ears.loading.connect(lambda done, total: self._on_loading("ears", done, total))
         self.ears.ready.connect(self._on_ears_ready)
@@ -228,7 +281,13 @@ class Pet(QObject):
         self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
         self._stop_looking.setEnabled(False)
         self.menu.addAction("메모 보기", self._show_memos)
-        self.menu.addAction("알림 보기", self._show_reminders)
+        self.menu.addAction("알림 보기", lambda: _open(self.reminder_list))
+        memory = self.menu.addMenu("기억")
+        self._remembering = memory.addAction("기억하기", self._toggle_remembering)
+        self._remembering.setCheckable(True)
+        self._remembering.setChecked(settings.is_on("remember"))
+        self.brain.remember(self._remembering.isChecked())
+        memory.addAction("기억 보기", lambda: _open(self.memory_list))
         records = self.menu.addMenu("활동 기록")
         self._recording = records.addAction("기록하기", self._toggle_recording)
         self._recording.setCheckable(True)
@@ -253,7 +312,9 @@ class Pet(QObject):
         self.watcher.start()
         self._show_signs()
         if self.reminders.lost:  # The greeting tells it, too, but may never come.
-            self.tray.showMessage(f"{self._names['ko']}: 알림", LOST)
+            self.tray.showMessage(f"{self._names['ko']}: 알림", RemindersWindow.LOST)
+        if self.memories.lost:
+            self.tray.showMessage(f"{self._names['ko']}: 기억", MemoriesWindow.LOST)
 
     def close(self) -> None:
         self.watcher.stop()
@@ -457,6 +518,7 @@ class Pet(QObject):
         may_look = self._may_look and self._sees_more()
         known = {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
         known["recording"] = self.watcher.recording
+        known["memories"] = self.memories.for_claude() if self._remembering.isChecked() else ""
         known["monitors"] = eyes.for_claude(self._monitor if picture else None)
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look, **known))
         self._new_topic = False
@@ -591,6 +653,8 @@ class Pet(QObject):
         self._brain_problem = None
         self._drop_reminded()
         done = []
+        if wishes.update:
+            done.append(self._learn(wishes.update))
         if wishes.plan:
             done.append(self._arrange(wishes.plan))
         if wishes.record:
@@ -612,13 +676,33 @@ class Pet(QObject):
         start = "\n".join(memo.splitlines()[:MEMO_LINES])[:MEMO_LETTERS].rstrip()
         return "", f"\n\n{MEMO[language]}: {start}{'' if start == memo else MEMO_GOES_ON[language]}"
 
+    def _learn(self, update: Update) -> tuple[str, str]:
+        """What to say when it went wrong, and what the bubble shows."""
+        language, problem, reason = self.ears.language, update.problem, ""
+        if not self._remembering.isChecked():  # Turned off while Claude was thinking.
+            problem = "off"
+        if not problem:
+            try:
+                changed = zip((MEMORY, MEMORY_GONE), self.memories.apply(update), strict=True)
+                return "", "".join(
+                    self._list(title, [describe_memory(memory, language) for memory in found])
+                    for title, found in changed
+                )
+            except KeyError:
+                problem = "unknown"
+            except OSError as error:
+                problem, reason = "unsaved", f"\n\n{NOT_SAVED[language]}: {error.strerror or error}"
+        return "" if update.unasked else MEMORY_PROBLEMS[problem][language], reason
+
     def _arrange(self, plan: Plan) -> tuple[str, str]:
         """What to say when it went wrong, and what the bubble shows."""
         language, reason = self.ears.language, ""
         if not plan.problem:
             try:
                 added, removed = self.reminders.apply(plan)
-                return "", self._list(REMINDER_GONE, removed) + self._list(REMINDER, added)
+                return "", self._list_reminders(REMINDER_GONE, removed) + self._list_reminders(
+                    REMINDER, added
+                )
             except KeyError:
                 plan.problem = "unknown"
             except OSError as problem:
@@ -626,13 +710,15 @@ class Pet(QObject):
                 reason = f"\n\n{NOT_SAVED[language]}: {problem.strerror or problem}"
         return REMINDER_PROBLEMS[plan.problem][language], reason
 
-    def _list(self, title: dict[str, str], reminders: list[Reminder]) -> str:
+    def _list_reminders(self, title: dict[str, str], reminders: list[Reminder]) -> str:
         language = self.ears.language
-        lines = [
-            f"{title[language]}: {reminder.about} — {describe(reminder, language)}" for reminder in reminders
-        ]
-        if len(lines) > REMINDER_LINES:
-            lines[REMINDER_LINES:] = [AND_MORE[language].format(len(lines) - REMINDER_LINES)]
+        return self._list(title, [f"{one.about} — {describe(one, language)}" for one in reminders])
+
+    def _list(self, title: dict[str, str], entries: list[str]) -> str:
+        language = self.ears.language
+        lines = [f"{title[language]}: {entry}" for entry in entries]
+        if len(lines) > LIST_LINES:
+            lines[LIST_LINES:] = [AND_MORE[language].format(len(lines) - LIST_LINES)]
         return "\n\n" + "\n".join(lines) if lines else ""
 
     def _look_for_reminders(self) -> None:
@@ -666,7 +752,7 @@ class Pet(QObject):
         self.window.hop()
         self.tray.showMessage(f"{self._names['ko']}: 알림", self._reminded)
         # Also aloud beside a screen reader, which may not read the bubble while another program is in use.
-        self._reply(" ".join(lines), self._list(REMINDER, due), REMINDER_SECONDS)
+        self._reply(" ".join(lines), self._list_reminders(REMINDER, due), REMINDER_SECONDS)
 
     def _drop_reminded(self) -> None:
         self._reminded = ""
@@ -803,9 +889,7 @@ class Pet(QObject):
             self.menu.popup(QCursor.pos())
 
     def _open_settings(self) -> None:
-        self.settings.show()
-        self.settings.raise_()
-        self.settings.activateWindow()
+        _open(self.settings)
 
     def _show_memos(self) -> None:
         try:
@@ -813,10 +897,25 @@ class Pet(QObject):
         except OSError as problem:
             self.bubble.say(f"메모 폴더를 열지 못했어. {problem.strerror or ''}".strip(), 8)
 
-    def _show_reminders(self) -> None:
-        self.reminder_list.show()
-        self.reminder_list.raise_()
-        self.reminder_list.activateWindow()
+    def _toggle_remembering(self) -> None:
+        on = self._remembering.isChecked()
+        if on:
+            self._remembering.setChecked(False)  # The user may talk to the pet before agreeing.
+            self._remembering.setEnabled(False)  # Only the open question decides.
+            agreed = sure("기억하기", MAY_REMEMBER, ABOUT_REMEMBERING, "기억 시작")
+            self._remembering.setEnabled(True)
+            if not agreed:
+                return
+        news = REMEMBERING if on else NOT_REMEMBERING
+        try:
+            settings.turn("remember", on)
+        except OSError as problem:
+            news = f"{NOT_TURNED_ON if on else NOT_TURNED_OFF} {problem.strerror or problem}"
+            on = False
+        self._remembering.setChecked(on)
+        self.brain.remember(on)
+        self._start_over()  # Claude still knows them, or not yet what to do with them.
+        self._tell(news)
 
     def _toggle_recording(self) -> None:
         if self._asks_to_record:  # Only the open question decides.
