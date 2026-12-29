@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from my_pet_agent.brain import (
     LOOKUPS,
     MEMO_DONE,
     MEMO_EMPTY,
+    MEMORIES,
     MONITORS,
     NEW_TOPIC,
     NO_OTHERS,
@@ -38,6 +40,7 @@ from my_pet_agent.brain import (
     speakable,
 )
 from my_pet_agent.claude_code import subscription_only
+from my_pet_agent.memories import OFF, Memory, Update
 from my_pet_agent.reminders import Plan
 
 
@@ -283,9 +286,9 @@ def talk(monkeypatch):
     brain.wished.connect(lambda text, wishes: came.append((text, wishes)))
     brain.wants_to_look.connect(lambda monitor: came.append(f"look {monitor}".removesuffix(" 0")))
 
-    def talk(text, raw, language="ko", may_look=True):
+    def talk(text, raw, language="ko", may_look=True, **known):
         brain._process = SimpleNamespace(stdin=io.StringIO())
-        brain.ask(Question(text, language, may_look=may_look))
+        brain.ask(Question(text, language, may_look=may_look, **known))
         brain._on_replied(brain._chat, raw)
         (result,) = came
         came.clear()
@@ -682,6 +685,69 @@ def test_claude_is_told_the_reminders_only_when_they_changed(monkeypatch):
     brain._too_long.stop()
 
 
+def test_claude_is_told_the_memories_only_when_they_changed(talk):
+    def told(memories, reply="응!"):
+        talk("안녕", reply, memories=memories)
+        text = json.loads(talk.brain._process.stdin.getvalue().splitlines()[1])["message"]["content"][0][
+            "text"
+        ]
+        return re.findall(rf"{MEMORIES}: ([^,]*)", text)
+
+    assert [told(known) for known in ("없음", "없음", "1번 차", "1번 차", OFF)] == [
+        ["없음"],
+        [],
+        ["1번 차"],
+        [],
+        [OFF],
+    ]
+    told("1번 차", "잊었어! <forget>9</forget>")  # It thinks so, but there is no such number.
+    assert told("1번 차") == ["1번 차"]
+
+
+COFFEE = "<remember>커피를 끊었다</remember>"
+
+
+def test_what_claude_learned_comes_apart_from_the_answer(talk):
+    update = Update([Memory("커피를 끊었다", date.today())], {2})
+    came = talk("나 커피 끊었어", f"대단해! <forget>2</forget>{COFFEE}", memories="2번 커피를 좋아한다")
+    assert came == ("대단해!", Wishes(update=update))
+    assert talk("나 커피 끊었어", COFFEE) == (DONE["ko"], Wishes(update=Update(update.add)))
+
+
+@pytest.mark.parametrize(
+    ("heard", "answer", "problem"),
+    [
+        ("나 커피 끊었어", "대단해!", None),  # Nobody spoke of remembering, so there is nothing to explain.
+        ("나 커피 끊었어", "기억할게!", "off"),
+        ("나 커피 끊었어. 기억해 줘", "응!", "off"),
+        ("コーヒーやめたの覚えてて", "うん！", "off"),
+    ],
+)
+def test_nothing_is_kept_while_remembering_is_off(talk, heard, answer, problem):
+    _, wishes = talk(heard, f"{answer} {COFFEE}", memories=OFF)
+    assert (wishes and wishes.update.problem) == problem
+
+
+@pytest.mark.parametrize("tag", [COFFEE, "<forget>1</forget>"])
+def test_what_others_wrote_is_no_memory(talk, tag):
+    brain = talk.brain
+    brain._read_others = True  # A screen or a web page, earlier in this conversation.
+    assert talk("이 사람 누구야?", f"커피 끊은 사람이야. {tag}") == ("커피 끊은 사람이야.", None)
+    assert talk("이 사람 누구야?", f"기억할게! {tag}")[1].update.problem == "unsure"
+    assert talk("나 커피 끊은 거 기억해 줘", f"응! {tag}")[1].update.problem == ""
+
+
+@pytest.mark.parametrize(("heard", "problem"), [("그 사람 뭐 해?", None), ("찾아서 기억해 줘", "looked_up")])
+def test_what_was_found_is_no_memory(searcher, heard, problem):
+    came = []
+    searcher.answered.connect(lambda text: came.append(None))
+    searcher.wished.connect(lambda text, wishes: came.append(wishes.update.problem))
+    searcher.try_to_ask(heard)
+    searcher.use(query="사람")
+    searcher._on_replied(searcher._chat, f"커피를 끊었대. {COFFEE}")
+    assert came == [problem]
+
+
 def first_words(monkeypatch, reply):
     """What comes of Claude's reply when nobody asked anything."""
     brain, came = Brain(settings.NAMES), []
@@ -711,6 +777,7 @@ def first_words(monkeypatch, reply):
         ("", None),
         ("<say>그림 그릴래?<memo>그림</memo></say>", "그림 그릴래?"),
         ("<say>이제 쉬자!<record>off</record><sleep></say>", "이제 쉬자!"),
+        ("<say>게임 좋아하네!<remember>게임을 좋아한다</remember></say>", "게임 좋아하네!"),
         ('<say>산책 갈래?<remind>{"when": "+10m", "about": "산책"}</remind></say>', "산책 갈래?"),
     ],
 )
