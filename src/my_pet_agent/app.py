@@ -141,7 +141,7 @@ class Pet(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.state = "idle"  # idle: dozes until called; open: hears everything; then thinking and talking.
-        self._names, self._own_key = settings.names(), settings.is_on("api_key")
+        self._names = settings.names()
         answer_to(self._names)
         self.window = PetWindow(self._names["ko"])
         self.bubble = Bubble(self.window)
@@ -901,9 +901,8 @@ class Pet(QObject):
         renamed = settings.names() != self._names
         if renamed:
             self._rename()
-        moved = settings.is_on("api_key") != self._own_key
+        moved = settings.is_on("api_key") != self.brain.own_key
         if moved:
-            self._own_key = not self._own_key
             self._brain_problem = None  # It was about the other account.
         if renamed or moved:
             self._start_over()
@@ -927,7 +926,7 @@ class Pet(QObject):
         """Only a new conversation knows a new name or uses another account."""
         if self.state == "idle":
             self.bubble.hide()  # It may still tell the old name, or what was wrong with the other account.
-        if self.state == "thinking":  # An answer that is on its way still comes.
+        if self.state in ("thinking", "talking"):  # A sign-in problem would cut the answer off.
             self._start_after_answer = True
         else:
             self.brain.start()

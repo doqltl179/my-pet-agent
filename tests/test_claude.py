@@ -67,7 +67,7 @@ def test_nothing_is_sent_without_a_subscription(status, monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "Popen", run)
     with pytest.raises(RuntimeError):
-        claude_code.open_chat("prompt")
+        claude_code.open_chat("prompt", False)
     with pytest.raises(RuntimeError):
         claude_code.ask_once("prompt", "text")
     assert ran == [["auth", "status"], ["auth", "status"]]
@@ -99,7 +99,7 @@ def test_a_key_is_let_through_only_when_the_user_chose_it(claude, monkeypatch, c
     for name in (claude_code.KEY, *others):
         monkeypatch.setenv(name, "x")
     settings.turn("api_key", chosen)
-    claude_code.open_chat("prompt")
+    claude_code.open_chat("prompt", chosen)
     assert claude_code.ask_once("prompt", "text") == "안녕"
     assert len(claude.ran) == 2
     for environment in claude.ran:
@@ -112,9 +112,10 @@ def test_without_a_key_the_subscription_does_not_step_in(claude, monkeypatch, ke
     if key is not None:
         monkeypatch.setenv(claude_code.KEY, key)
     settings.turn("api_key", True)
-    for start in (claude_code.open_chat, lambda prompt: claude_code.ask_once(prompt, "text")):
-        with pytest.raises(RuntimeError, match="API 키를 찾지 못했어"):
-            start("prompt")
+    with pytest.raises(RuntimeError, match="API 키를 찾지 못했어"):
+        claude_code.open_chat("prompt", True)
+    with pytest.raises(RuntimeError, match="API 키를 찾지 못했어"):
+        claude_code.ask_once("prompt", "text")
     assert claude.ran == []
 
 
@@ -150,24 +151,50 @@ def test_a_conversation_with_a_key_goes_on_only_when_the_user_chose_it(chosen):
 
 
 def hear(events: list[dict]) -> list[str]:
-    """What the pet says went wrong when Claude Code writes these events."""
-    process = SimpleNamespace(stdin=io.StringIO(), stdout=map(json.dumps, events), kill=lambda: None)
-    brain, failures = Brain(settings.NAMES), []
+    """What the pet says went wrong when Claude Code writes these events.
+
+    The user chooses the other account right after the question. That is only for the next conversation.
+    """
+    chosen, opened = settings.is_on("api_key"), []
+
+    def written():
+        settings.turn("api_key", not chosen)
+        yield from map(json.dumps, events)
+
+    def open_chat(prompt, own_key):
+        opened.append(own_key)
+        return SimpleNamespace(stdin=io.StringIO(), stdout=written(), kill=lambda: None)
+
+    brain, failures, talks = Brain(settings.NAMES), [], []
     brain.failed.connect(failures.append)
-    brain._question, brain._chat = Question("뭐 해?", "ko"), object()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(claude_code, "open_chat", lambda prompt: process)
-        patch.setattr(threading.Thread, "start", lambda thread: thread.run())
-        brain._talk(brain._chat)
+        patch.setattr(claude_code, "open_chat", open_chat)
+        patch.setattr(threading.Thread, "start", lambda thread: talks.append(thread))
+        brain.start()
+        brain._question = Question("뭐 해?", "ko")
+        talks[0].run()
+    settings.turn("api_key", chosen)
+    assert opened == [chosen] == [brain.own_key]
     return failures
+
+
+def test_no_question_goes_to_an_account_the_user_turned_away_from(monkeypatch):
+    opened = []
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: opened.append(brain.own_key))
+    brain = Brain(settings.NAMES)
+    for chosen in (False, True, True, False):
+        settings.turn("api_key", chosen)
+        brain.ask(Question("뭐 해?", "ko"))
+        assert brain.own_key is chosen
+    assert opened == [False, True, False]
 
 
 def test_the_conversation_can_only_search_and_must_ask_first(monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(claude_code, "HOME", tmp_path)
-    monkeypatch.setattr(claude_code, "sign_in_problem", lambda: None)
+    monkeypatch.setattr(claude_code, "sign_in_problem", lambda own_key: None)
     monkeypatch.setattr(subprocess, "Popen", lambda command, **_: started.append(command))
-    claude_code.open_chat("prompt")
+    claude_code.open_chat("prompt", False)
     (command,) = started
     assert command[command.index("--tools") + 1] == "WebSearch"
     assert command[command.index("--permission-prompt-tool") + 1] == "stdio"
@@ -542,7 +569,7 @@ def test_the_pet_hears_that_claude_wants_to_search(monkeypatch):
     request = {"subtype": "can_use_tool", "tool_name": "WebSearch", "input": {"query": "날씨"}}
     lines = [json.dumps({"type": "control_request", "request_id": "7", "request": request}), "not json"]
     process = SimpleNamespace(stdin=io.StringIO(), stdout=lines, kill=lambda: None)
-    monkeypatch.setattr(claude_code, "open_chat", lambda prompt: process)
+    monkeypatch.setattr(claude_code, "open_chat", lambda prompt, own_key: process)
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain, seen = Brain(settings.NAMES), []
     brain._question = Question("내일 비 와?", "ko")
@@ -555,7 +582,7 @@ def test_the_pet_hears_that_claude_wants_to_search(monkeypatch):
 def test_claude_learns_both_names(monkeypatch):
     prompts = []
     monkeypatch.setattr(
-        claude_code, "open_chat", lambda prompt: prompts.append(prompt) or SimpleNamespace(stdout=[])
+        claude_code, "open_chat", lambda prompt, _: prompts.append(prompt) or SimpleNamespace(stdout=[])
     )
     monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
     brain = Brain(settings.NAMES)

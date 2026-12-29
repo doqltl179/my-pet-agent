@@ -51,6 +51,7 @@ class FakeBrain(QObject):
     def __init__(self, names):
         super().__init__()
         self.names = names
+        self.own_key = False
         self.started = 0
         self.asked = []
         self.languages = []
@@ -69,6 +70,7 @@ class FakeBrain(QObject):
 
     def start(self):
         self.started += 1
+        self.own_key = settings.is_on("api_key")
 
     def close(self):
         pass
@@ -1283,14 +1285,30 @@ def test_another_account_answers_from_the_next_conversation_on(pet, own_key):
     assert pet.brain.started == started + 1
 
 
-def test_another_account_does_not_lose_an_answer(pet):
+@pytest.mark.parametrize("while_it", ["thinks", "talks"])
+def test_another_account_does_not_cut_an_answer_off(pet, while_it):
     pet.ears.heard.emit("모모, 뭐 해?", "ko")
+    if while_it == "talks":
+        pet.brain.answered.emit("그림 그려!")
+        pet.voice.event.emit("started", None)
     settings.turn("api_key", True)
     pet._on_settings_closed({})
     assert pet.brain.started == 1
-    answer(pet)
-    assert pet.voice.said
-    assert pet.brain.started == 2
+    if while_it == "thinks":
+        pet.brain.answered.emit("그림 그려!")
+        pet.voice.event.emit("started", None)
+    assert pet.brain.started == 1 and pet.bubble.text == "그림 그려!"
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.brain.started == 2 and pet.brain.own_key
+
+
+def test_the_account_that_answers_counts_and_not_the_last_choice(pet):
+    settings.turn("api_key", True)
+    pet._forget.timeout.emit()  # Ten minutes pass while the settings are open.
+    settings.turn("api_key", False)
+    pet._on_settings_closed({})
+    assert not pet.brain.own_key
 
 
 def test_a_problem_with_one_account_is_not_told_about_the_other(pet):
