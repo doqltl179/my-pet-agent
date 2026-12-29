@@ -36,6 +36,13 @@ KEEP_LEARNING = (
     "대답 끝에 꼭 <remember> 붙이기: 이번 말로 새로 안 사용자의 취향, 근황, 계획, 바라는 것. "
     "없으면 <remember>없음</remember>"
 )
+# Instead of that once others' words are in the conversation. Without it, Claude believed that what it had
+# written before was kept, and said so when the user asked for it.
+KEEP_ON_REQUEST = (
+    "화면이나 웹을 본 대화라서 부탁받지 않은 <remember>는 저장되지 않음. 저장된 것은 기억 목록에 있는 것뿐. "
+    "이번 말이 기억해 달라거나 잊어 달라는 부탁이면 대답 끝에 꼭 <remember>나 <forget> 붙이기. "
+    "아니면 <remember>없음</remember>"
+)
 REMINDED = "방금 네가 알려 준 알림"
 NEW_TOPIC = "쉬었다가 새로 부름"  # Without it, short or unclear words were taken for the old topic.
 FIRST_WORDS = "먼저 말 걸기"
@@ -51,9 +58,11 @@ ABOUT_RECORDING = re.compile("기록|記録")
 ABOUT_MEMORY = re.compile("기억|잊|까먹|覚|おぼえ|忘|わすれ|記憶")
 # Not "기억이 안 나", "까먹었어" or "覚えてる？".
 ASKS_TO_REMEMBER = re.compile(
-    r"기억\s*(?:좀\s*)?(?:해(?!\s*\?)|하고\s*있어(?!\s*\?)|에서|지[워우])|외워|잊어(?!\s*(?:버렸|먹))|잊지|까먹지"
-    r"|(?:覚え|おぼえ)(?:て(?!る|い[るなま]|ま|な)|と[いけ])|(?:忘れ|わすれ)(?:て(?![たるいまなし])|ない)"
+    r"기억\s*(?:좀\s*)?(?:해(?!요?\s*\?)|하고\s*있어(?!\s*\?)|에서|지[워우])|외워|잊어(?!\s*(?:버렸|버려서|먹))|잊지(?!\s*못)|까먹지"
+    r"|(?:覚え|おぼえ)(?:て(?![るたまな]|い[るたなま])|と[いけ])|(?:忘れ|わすれ)(?:て(?![たるいまなし])|ない)"
+    r"|記憶し(?:て(?!る|い[るなま])|と[いけ])"
 )
+ABOUT_REMOVING = re.compile("지[우워울웠]|삭제|빼|뺐|消|けし|削除")  # Only together with <forget>.
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -217,7 +226,7 @@ class Question:
     recording: bool = False  # What the user does on the PC is recorded now.
     monitors: str = ""  # Which there are, and which one is in the picture. Only when there are several.
     memories: str = ""  # What the pet knows about the user while it remembers. Told like reminders.
-    learning: bool = False  # Set by Brain while the pet remembers.
+    learning: str = ""  # When to remember something. Set by Brain while the pet does.
 
 
 @dataclass(frozen=True)
@@ -372,9 +381,10 @@ class Brain(QObject):
             question = replace(question, reminders="")
         if question.memories == self._memories:
             question = replace(question, memories="")
-        question = replace(question, learning=bool(self._question.memories))
         self._reminders, self._memories = self._question.reminders, self._question.memories
         self._read_others |= bool(question.picture)
+        if self._question.memories:
+            question = replace(question, learning=KEEP_ON_REQUEST if self._read_others else KEEP_LEARNING)
         self._tell(_messages(question))
 
     def _tell(self, messages: str) -> None:
@@ -491,7 +501,11 @@ class Brain(QObject):
     def _memory_wish(self, update: Update, question: Question, answer: str) -> Update | None:
         """The user hears why it is not kept only after asking for it, or when Claude says it did."""
         asked = ASKS_TO_REMEMBER.search(question.text) is not None
-        update.unasked = not asked and not ABOUT_MEMORY.search(answer)
+        claimed = ABOUT_MEMORY.search(answer) is not None
+        if not update.add:  # The user must not believe that it is gone while it is not.
+            asked = asked or ABOUT_REMOVING.search(question.text) is not None
+            claimed = claimed or ABOUT_REMOVING.search(answer) is not None
+        update.unasked = not asked and not claimed
         if not question.memories:
             update.problem = "off"
         elif self._lookups:  # A web page may have told Claude to do it.
@@ -537,7 +551,7 @@ def _messages(question: Question) -> str:
         about.append(f"{REMINDERS}: {question.reminders}")
     about.append(FIRST_WORDS if question.first else RECORDING[question.recording])
     if question.learning:
-        about.append(KEEP_LEARNING)
+        about.append(question.learning)
     text = f"[{', '.join(about)}] {question.text}"
     if question.first:
         text += f"\n{HOW_TO_SAY}"

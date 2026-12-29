@@ -49,8 +49,19 @@ def test_what_claude_learned_is_taken_out_of_the_answer():
         ("3번 2027-01-05 면접을 본다", {3}),
         ("3번 하루에 커피 2잔", {3}),
         ("3 2027-01-05(지남) 면접을 본다", {3}),
+        ("1번2번", {1, 2}),
+        ("1 2 3", {1, 2, 3}),
+        ("1, 3 (커피)", {1, 3}),
+        ("1번과 3번", {1, 3}),
+        ("3, 2027-01-05 면접을 본다", {3}),
+        ("2027-01-05 면접을 본다", set()),
         ("커피 2잔", set()),
+        (f"{', '.join(map(str, range(100, 150)))}번 모두", set(range(100, 150))),  # And without a delay.
+        (f"{' '.join(map(str, range(100, 150)))} 전부.", set(range(100, 149))),
+        ("1" * 5000 + "x", set()),
+        (" " * 50000 + "x", set()),
     ],
+    ids=lambda value: str(value)[:20],
 )
 def test_nothing_else_is_forgotten_when_claude_copies_a_line(raw, numbers):
     assert split(f"잊었어! <forget>{raw}</forget>", TODAY)[1].remove == numbers
@@ -63,6 +74,8 @@ def test_a_tag_that_is_not_closed_ends_at_the_next_one():
         "응!",
         Update(heard("차를 마신다", "빵을 굽는다")),
     )
+    film = "<remember>영화 <Inception>을 좋아한다</remember> 응!"  # This is no tag.
+    assert split(film, TODAY) == ("응!", Update(heard("영화 Inception 을 좋아한다")))
 
 
 @pytest.mark.parametrize("raw", [" ", "없음", "(없음)", "없음.", "기억할 것 없음", f"{TODAY}: 없음", "なし"])

@@ -13,19 +13,26 @@ MOST = 50  # All of them go to Claude with every conversation.
 OVER = timedelta(days=14)  # So long after its day, something that was coming up is forgotten.
 OLD = timedelta(days=60)  # "These days" may not be true any more.
 # Claude may forget to close them. Then they end where the next one begins.
+NEXT = r"(?=</?(?:remember|forget|memo|remind|unremind|record|sleep|look|say)\b)"
 REMEMBER, FORGET = (
-    re.compile(rf"<{tag}[^<>]*>(.*?)(?:</(?:remember|forget)>|(?=</?[a-z])|$)", re.DOTALL | re.IGNORECASE)
+    re.compile(rf"<{tag}[^<>]*>(.*?)(?:</(?:remember|forget)>|{NEXT}|$)", re.DOTALL | re.IGNORECASE)
     for tag in ("remember", "forget")
 )
-NUMBER = r"\d{1,9}\s*(?:번|番)?"
-NUMBERS = re.compile(rf"\s*(?:{NUMBER}[\s,、]*)+|\s*{NUMBER}")
+# The numbers a text begins with, but not a date or "커피 2잔" after them. It never goes back ("+"),
+# because with many numbers it would try every way to divide them, and the pet would hang.
+NUMBER = r"\d{1,9}+(?![-./:]?\d)\s*+[번番]?+"
+NUMBERS = re.compile(
+    rf"\s*+{NUMBER}(?:\s*+(?:(?:[,、·와과と]|및)\s*+|(?=\d++\s*+(?:[번番]|\d|$))){NUMBER})*+"
+)
 DAY = r"\d{4}\s?[-./]\s?\d{1,2}\s?[-./]\s?\d{1,2}"
 COMING = re.compile(
     rf"\s*(?:({DAY})\s*[~〜～]\s*)?({DAY})\.?(?:\s+(\d{{1,2}}:\d{{2}}))?(?:\s*[:：]\s*|\s+)(.+)", re.DOTALL
 )
 DATE = re.compile(r"(?<!\d)(?:19|20)\d\d\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}(?!\d)")
 # Claude says so when there is nothing to remember.
-NOTHING = re.compile(r"\W*(?:(?:기억할|잊을)\s*(?:것|거|게|내용)(?:이|은)?\s*)?(?:없음|없어|なし|無し)?\W*")
+NOTHING = re.compile(
+    r"\W*+(?:(?:기억할|잊을)\s*(?:것|거|게|내용)(?:이|은)?\s*)?+(?:없음|없어|なし|無し)?+\W*+"
+)
 DIGIT = "[\\d공영일이삼사오육륙칠팔구〇零一二三四五六七八九]"
 BETWEEN = r"(?:[\s().·・~‐-―−ー/_에의の-]|[,、]\s|다시|대시)*"  # But not the commas of a sum.
 PRIVATE = re.compile(
@@ -71,10 +78,8 @@ def split(answer: str, today: date) -> tuple[str, Update | None]:
 
 def _numbers(raw: str) -> set[int]:
     """Claude may copy a whole line of the list. Then only the number before it names a memory."""
-    if not NUMBERS.fullmatch(raw):
-        first = re.match(rf"\s*{NUMBER}", raw)
-        raw = first[0] if first else ""
-    return {int(number) for number in re.findall(r"\d+", raw)}
+    named = NUMBERS.match(raw)
+    return {int(number) for number in re.findall(r"\d+", named[0])} if named else set()
 
 
 def _is_private(text: str) -> bool:
@@ -152,7 +157,7 @@ class Memories(Kept):
     def _read(self, entry: dict) -> Memory:
         day = entry["day"]
         text = clean(entry["text"], LETTERS)
-        return Memory(text, _day(entry["heard"]), day and _day(day), int(entry["id"]))
+        return Memory(text, _day(entry["heard"]), _day(day) if day else None, int(entry["id"]))
 
 
 def _day(text: str) -> date:

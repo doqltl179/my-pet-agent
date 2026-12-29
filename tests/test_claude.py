@@ -22,6 +22,7 @@ from my_pet_agent.brain import (
     FIRST_WORDS,
     HOW_TO_SAY,
     KEEP_LEARNING,
+    KEEP_ON_REQUEST,
     LOOKUPS,
     MEMO_DONE,
     MEMO_EMPTY,
@@ -720,6 +721,21 @@ def test_claude_is_reminded_to_remember_every_time_while_that_is_on(talk):
     assert [reminded(known) for known in ("없음", "없음", "1번 차", "1번 차", "")] == [True] * 4 + [False]
 
 
+def test_claude_knows_that_nothing_is_kept_unasked_after_the_web(searcher):
+    def asked(text):
+        searcher._process = SimpleNamespace(stdin=io.StringIO())
+        searcher.ask(Question(text, "ko", memories="없음"))
+        told = searcher.told()[-1]["message"]["content"][0]["text"]
+        return KEEP_LEARNING in told, KEEP_ON_REQUEST in told, "기억 목록: 없음" in told
+
+    assert asked("내일 비 와?") == (True, False, True)
+    searcher.use(query="날씨")
+    searcher._on_replied(searcher._chat, "안 온대.")
+    assert asked("나 등산 좋아해") == (False, True, False)
+    searcher._on_replied(searcher._chat, f"멋지다! {COFFEE}")
+    assert asked("그거 기억해 줘") == (False, True, True)  # The list says again that it was not kept.
+
+
 def test_claude_hears_how_to_remember_only_while_that_is_on():
     brain = Brain(settings.NAMES)
     off = brain._prompt
@@ -802,8 +818,14 @@ def test_a_question_that_still_waits_does_not_take_the_list_along_when_it_is_tur
         ("覚えといてね", True),
         ("それは忘れて", True),
         ("忘れないでね", True),
+        ("これ記憶して", True),
+        ("그 파일 지워 줘", False),
         ("그 배우 이름이 기억이 안 나", False),
         ("내가 뭐 좋아하는지 기억해?", False),
+        ("내 이름 기억해요?", False),
+        ("잊지 못할 여행지 추천해 줘", False),
+        ("약속을 잊어버려서 답장 뭐라고 하지", False),
+        ("覚えてた？", False),
         ("아 까먹었다, 답장 뭐라고 하지?", False),
         ("우산을 잊어버렸어", False),
         ("忘年会の店、どこがいい？", False),
@@ -817,6 +839,24 @@ def test_only_a_request_opens_the_memory_after_the_web(talk, heard, asks):
     talk.brain._read_others = True
     _, wishes = talk(heard, f"응! {COFFEE}", memories="없음")
     assert bool(wishes) is asks
+
+
+@pytest.mark.parametrize(
+    ("heard", "answer"),
+    [
+        ("커피 좋아한다는 거 지워 줘", "응!"),
+        ("커피 이야기는 이제 됐어", "응, 지웠어!"),
+        ("それ消して", "うん、消したよ！"),
+    ],
+)
+def test_the_pet_never_says_that_a_memory_is_gone_while_it_is_not(talk, heard, answer):
+    talk = functools.partial(talk, memories="1번 커피를 좋아한다")
+    _, wishes = talk(heard, f"{answer} <forget>1</forget>")
+    assert (wishes.update.remove, wishes.update.problem, wishes.update.unasked) == ({1}, "", False)
+    assert talk(heard, f"{answer} <forget>커피</forget>")[1].update.problem == "unknown"
+    talk.func.brain._read_others = True
+    asked = "이제 됐어" not in heard
+    assert talk(heard, f"{answer} <forget>1</forget>")[1].update.problem == ("" if asked else "unsure")
 
 
 @pytest.mark.parametrize("tag", [COFFEE, "<forget>1</forget>"])
