@@ -78,6 +78,7 @@ ENOUGH = "이미 충분히 찾아봤어. 지금까지 찾은 것으로 답해."
 TOO_LONG = f"검색어가 너무 길어. 꼭 필요한 낱말만 골라 {QUERY_LETTERS}글자 안으로 다시 찾아봐."
 CUT_OFF = "Claude와 연결이 끊겼어. 다시 말해 줄래?"
 
+# A change here can spoil unrelated answers, and only tools/measure_prompt.py notices.
 PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "{japanese}"야.
 
 - 네 답은 그대로 목소리로 읽히고 말풍선에 뜬다. 반말로, 다정하게, 한두 문장으로 짧게 말해.
