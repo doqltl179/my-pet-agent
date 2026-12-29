@@ -2512,6 +2512,25 @@ def test_the_menu_waits_for_an_answer_that_is_on_its_way(pet):
     assert pet.voice.said == ["놀아!", "안녕하세요."]
 
 
+@pytest.mark.parametrize("failed", [True, False])
+def test_what_was_only_shown_does_not_vanish_when_the_translation_begins(pet, failed):
+    pet.ears.heard.emit("모모야, 우유 사기 메모해 줘", "ko")
+    pet._translating.trigger()
+    live = Translating(pet)
+    live.pc.ready.emit()
+    live.plays("Hello.")
+    live.becomes("안녕하세요.")
+    if failed:
+        pet.brain.failed.emit("한도 초과")
+    else:
+        pet.brain.wished.emit("적어 뒀어!", Wishes("우유 사기"))
+        live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.voice.said[-1] == "안녕하세요." and pet.bubble.text.startswith("안녕하세요.")
+    assert ("한도 초과" if failed else "메모: 우유 사기") in pet.bubble.text
+    assert app.HOW_TO_STOP["ko"][True] in pet.bubble.text
+
+
 def test_it_tells_how_to_stop_it_also_when_it_hears_the_pc_only_after_the_answer(pet):
     pet.ears.heard.emit("모모야 뭐 해?", "ko")
     pet._translating.trigger()
@@ -2596,18 +2615,16 @@ def test_without_a_voice_reminders_and_parts_wait_for_each_other(pet, live, note
     live.becomes("하나.")
     assert "글로만 답할게" in pet.bubble.text
     finish(pet._translation_read)
-    assert pet.bubble.text.startswith("하나.")
+    assert pet.bubble.text == "하나."
     live.plays("Two.")
     live.becomes("둘.")
-    pet._shown_until = 0.0
     set_reminder(pet, minutes=0)
     pet._look_for_reminders()
-    assert pet.bubble.text.startswith("하나.")
+    assert pet.bubble.text == "하나."
     finish(pet._translation_read)
     assert pet.bubble.text.startswith("약 먹자!") and not pet._translation_read.isActive()
     finish(pet._listen_again)
     assert pet.bubble.text.startswith("약 먹자!") and pet._translation_read.interval() > 5000
-    pet._shown_until = 0.0
     finish(pet._translation_read)
     assert pet.bubble.text == "둘."
 
@@ -2698,6 +2715,19 @@ def test_a_voice_that_cannot_start_does_not_hide_a_part(pet, live):
     assert "글로만 답할게" in pet.bubble.text and pet._translation_read.isActive()
 
 
+def test_a_broken_voice_does_not_keep_the_pet_from_telling_how_to_stop(pet):
+    pet.ears.heard.emit("모모야 뭐 해?", "ko")
+    pet._translating.trigger()
+    live = Translating(pet)
+    live.pc.ready.emit()
+    live.voice("failed")
+    pet.brain.answered.emit("놀아!")
+    finish(pet._listen_again)
+    assert pet.bubble.text == "놀아!"
+    finish(pet._translation_read)
+    assert "글로만 답할게" in pet.bubble.text and app.HOW_TO_STOP["ko"][True] in pet.bubble.text
+
+
 def test_the_pet_does_not_speak_first_while_it_translates(pet, live):
     asked = len(pet.brain.asked)
     pet._forget.stop()
@@ -2713,6 +2743,8 @@ def test_without_a_voice_the_next_part_comes_when_this_one_was_read(pet, live):
     live.becomes("둘.")
     live.voice("failed")  # In the middle of it.
     assert pet.bubble.text == "하나."
+    finish(pet._translation_read)
+    assert "글로만 답할게" in pet.bubble.text
     finish(pet._translation_read)
     assert pet.bubble.text == "둘."
     finish(pet._translation_read)
