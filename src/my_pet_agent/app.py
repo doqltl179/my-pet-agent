@@ -116,7 +116,7 @@ NOT_REMEMBERING = "이제 기억하지 않을게. 그동안의 기억은 '기억
 NOT_TURNED_ON = "기억하기를 켜지 못했어."
 NOT_TURNED_OFF = "지금은 껐지만 저장을 못 해서, 나를 다시 켜면 또 기억할 거야."
 LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
-LIST_LINES = 5  # The bubble shows no more of them.
+LIST_LINES = 5  # The bubble shows no more of them, except of those that are gone: nobody could look them up.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
 TIDY_MS = 60 * 60 * 1000
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
@@ -925,7 +925,7 @@ class Pet(QObject):
     def _list(self, title: dict[str, str], entries: list[str]) -> str:
         language = self.ears.language
         lines = [f"{title[language]}: {entry}" for entry in entries]
-        if len(lines) > LIST_LINES:
+        if len(lines) > LIST_LINES and title not in (MEMORY_GONE, REMINDER_GONE):
             lines[LIST_LINES:] = [AND_MORE[language].format(len(lines) - LIST_LINES)]
         return "\n\n" + "\n".join(lines) if lines else ""
 

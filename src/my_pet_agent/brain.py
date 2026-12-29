@@ -58,7 +58,10 @@ TRANSLATING = {
     False: "실시간 번역 꺼짐",
 }
 # Claude answers this when it needs to see the screen, maybe with the number of a monitor.
-STOP_LOOKING = re.compile(r"<[ /]*look[ /]*>\s*off(?![a-z])\.?(?:\s*<[ /]*look[ /]*>)?", re.IGNORECASE)
+STOP_LOOKING = re.compile(
+    r"<[ /]*look[ /]*(?:off|그만)[^<>]*>|<[ /]*look[ /]*>\s*(?:off(?![a-z])|그만)\.?(?:\s*<[ /]*look[ /]*>)?",
+    re.IGNORECASE,
+)
 LOOK = re.compile(
     r"<[ /]*look(?![a-z])[^<>\d]*(\d{1,2})?[^<>]*>"
     r"(?:[^<>\d]{0,9}(\d{1,2})?[^<>\d]{0,9}<[ /]*look[ /]*>|\s*(\d{1,2})\s*번?\s*$)?",
@@ -76,11 +79,17 @@ ASKS_TO_REMEMBER = re.compile(
 ABOUT_REMOVING = re.compile(
     "지[우워울웠]|삭제|빼(?!고)|뺐|消[しさえ去]|けし|削除"
 )  # Only together with <forget>.
+# Any mark: a memo, one that is closed, or one with a short value.
 MARK = re.compile(
-    r"<\s*(memo|메모|メモ|remind|unremind|record|remember|forget|translate|sleep)\s*/?>"
-    r"(?:(?:(?!<\s*\1\b).)*?<\s*/\s*\1\s*>|[^<]*$)?",
+    memos.MEMO.pattern
+    + r"|<[\s/]*(?P<name>remind|unremind|record|remember|forget|translate|sleep|look)(?![a-z])[^<>]*>"
+    r"(?:(?:(?!<\s*(?P=name)\b).)*?(?P<end><\s*/\s*(?P=name)\s*>)"
+    r"|\s*(?:(?:on|off|ko|ja)(?![a-z])|\d[\d,\s]*))?",
     re.IGNORECASE | re.DOTALL,
 )
+# These only end something, so the pet must never say that it did while it did not.
+ENDS = re.compile(r"<\s*(?:record|translate|look)\s*>\s*off", re.IGNORECASE)
+QUOTES = "`*\"'“”‘’「」『』"
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -495,7 +504,7 @@ class Brain(QObject):
         text = STOP_LOOKING.sub(" ", text)
         # With a picture, Claude may only read out what is written there.
         look = LOOK.fullmatch(text.strip("\n .`")) if self._question.picture else LOOK.search(text)
-        if self._question.may_look and look:
+        if self._question.may_look and look and not stop_looking:
             if self._lookups:  # A web page may have told Claude to look.
                 self.refuse_to_show()
             else:
@@ -570,13 +579,28 @@ class Brain(QObject):
 
 
 def own_marks_only(text: str) -> str:
-    """Claude's own marks stand after its words. Others are what it reads out from the screen or the web."""
-    words = MARK.sub(lambda mark: " " * len(mark[0]), text)
-    end = max((word.end() for word in re.finditer(r"\w", words)), default=0)
+    """Without the marks that Claude only reads out from the screen or the web: those inside a sentence."""
+
+    def blank(mark: re.Match) -> str:
+        return " " * len(mark[0])
+
+    words = SAY_TAG.sub(blank, MARK.sub(blank, text))
 
     def keep(mark: re.Match) -> str:
-        quoted = "`" in text[max(mark.start() - 1, 0) : mark.start()] + text[mark.end() : mark.end() + 1]
-        return " " if quoted or mark.start() < end else mark[0]
+        before, after = words[: mark.start()], words[mark.end() :]
+        only = mark["name"] and mark["name"].lower() == "look" and not re.search(r"\w", words)
+        if ENDS.match(mark[0]) or only:
+            own = True
+        elif before[-1:] in (*QUOTES, ":") or after[:1] in tuple(QUOTES) or re.match(r"\w", after):
+            own = False
+        elif not re.search(
+            r"\w", after
+        ):  # In Korean and Japanese the verb of such a sentence comes after it.
+            own = not before.rstrip().endswith((":", "："))
+        else:
+            whole = not mark["name"] or mark["end"] or mark["name"].lower() in ("sleep", "look")
+            own = whole and re.search(r"(?:^|[^\w\s:：,、(-])\s*$", before) is not None
+        return mark[0] if own else " "
 
     return MARK.sub(keep, text)
 

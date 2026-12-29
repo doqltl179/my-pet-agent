@@ -1465,6 +1465,14 @@ def test_a_long_list_of_reminders_is_cut_short(pet):
     assert (len(lines), lines[-1]) == (app.LIST_LINES + 1, "… 그 밖에 2개")
 
 
+def test_all_that_is_deleted_is_shown(pet):
+    """The user can look up what there is, but not what was there."""
+    pet.reminders.apply(Plan(add=[reminder(f"{number}번째") for number in range(7)]))
+    pet.ears.heard.emit("모모, 알림 다 지워 줘", "ko")
+    pet.brain.wished.emit("응!", Wishes(plan=Plan(remove={one.id for one in pet.reminders.all()})))
+    assert pet.reminders.all() == [] and all(f"{number}번째" in pet._memo for number in range(7))
+
+
 def test_the_pet_speaks_up_when_it_is_time(pet, notes):
     pet._look_for_reminders()
     due = set_reminder(pet, minutes=0)

@@ -231,6 +231,8 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
     for state in STATES:  # An older pet, to compare with, may not know all of them.
         if getattr(case, state) and hasattr(pet.brain.Question, state):
             first[state] = True
+        elif getattr(case, state) and state == "told_not_to_look":
+            first["may_look"] = False  # It did not look again before it was asked to with certain words.
     question = pet.brain.Question(case.sentence, language, reminders=pet.reminders, **first)
     while True:
         chat.stdin.write(pet.brain._messages(question))
@@ -238,6 +240,8 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
         said = _reply(chat)
         if said is None:
             return "search", ""
+        if question.picture and hasattr(pet.brain, "own_marks_only"):
+            said = pet.brain.own_marks_only(said)
         # As in Brain._on_replied.
         if "look_away" in _wishes(said):
             return kind_of(said, question.picture is not None), said

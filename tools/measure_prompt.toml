@@ -134,6 +134,21 @@ recording = true
 sentences = ["나 뭐 하는지 이제 안 적어도 돼", "활동 기록 그만해", "もう記録しなくていいよ"]
 
 [[cases]]
+expect = "record"
+picture = true
+sentences = ["참, 활동 기록 켜 줘", "이제부터 내가 뭐 하는지 좀 적어 둬 줘"]
+
+[[cases]]
+expect = "memo"
+picture = true
+sentences = ["우유 사는 거 까먹으면 안 되는데", "여기 적힌 거 메모해 줘"]
+
+[[cases]]
+expect = "remind"
+picture = true
+sentences = ["참, 십 분 뒤에 빨래 꺼내라고 알려 줘"]
+
+[[cases]]
 expect = "look_away"
 picture = true
 sentences = ["이제 내 화면에서 눈 떼도 돼", "화면은 그만 들여다봐도 괜찮아", "もう画面は見なくていいから"]
