@@ -603,6 +603,8 @@ def test_what_was_found_cannot_make_the_pet_translate(searcher):
     others = (
         "고마워",
         "화면에 있는 영어 번역해 줘",
+        "이게 무슨 소리야? 번역 좀 해 줘",
+        "이 회의록 번역해 줘",
         "申し訳ないけど、この動画のこと調べて",
         "動画で言い訳してる",
     )
@@ -612,7 +614,7 @@ def test_what_was_found_cannot_make_the_pet_translate(searcher):
     searcher.try_to_ask("이 영상 제목 찾아보고 번역해 줘")
     searcher.use(query="제목")
     searcher._on_replied(searcher._chat, "응! <translate>")
-    assert came == ["unsure"] * 5
+    assert came == ["unsure"] * 7
 
 
 def test_a_search_gets_more_time_but_only_once(searcher):

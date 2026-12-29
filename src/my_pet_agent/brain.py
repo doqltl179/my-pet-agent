@@ -58,7 +58,7 @@ ABOUT_RECORDING = re.compile("기록|記録")
 TRANSLATE = re.compile("<[ /]*translate[ /]*>", re.IGNORECASE)
 ABOUT_TRANSLATING = re.compile("번역|통역|翻訳|通訳|(?<![いし])訳[しすせ]")  # Not "申し訳" or "言い訳".
 ABOUT_SOUND = re.compile(
-    "소리|영상|방송|통화|회의|강의|실시간|통역|유튜브|드라마|영화|애니"
+    "(?<!무슨)(?<!무슨 )소리|영상|방송|통화|회의(?!록)|강의|실시간|통역|유튜브|드라마|영화|애니"
     "|音|声|動画|放送|配信|通話|会議|講義|同時|通訳|ドラマ|映画|アニメ"
 )
 ABOUT_MEMORY = re.compile("기억|잊|까먹|覚|おぼえ|忘|わすれ|記憶")
