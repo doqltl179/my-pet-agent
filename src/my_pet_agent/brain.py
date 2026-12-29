@@ -29,6 +29,8 @@ CHANGES = Path(__file__).with_name("CHANGELOG.md")
 CHANGES_TOLD = 12  # The latest ones. The prompt goes out with every question.
 MONITORS = "모니터"
 NO_OTHERS = "다른 모니터는 더 못 봐"
+# Beside the question, because in the prompt alone it was often forgotten: it said that nothing was there.
+OTHERS_LEFT = "물어본 것이 그림에 없으면 없다고 하지 말고 다른 모니터를 <look>으로 보기"
 REMINDERS = "알림 목록"
 MEMORIES = "기억 목록"
 # Beside every question. Claude has to decide each time, or it often forgets to, above all later in a talk.
@@ -84,6 +86,7 @@ ENOUGH = "이미 충분히 찾아봤어. 지금까지 찾은 것으로 답해."
 TOO_LONG = f"검색어가 너무 길어. 꼭 필요한 낱말만 골라 {QUERY_LETTERS}글자 안으로 다시 찾아봐."
 CUT_OFF = "Claude와 연결이 끊겼어. 다시 말해 줄래?"
 
+# A change here can spoil unrelated answers, and only tools/measure_prompt.py notices.
 PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데스크톱 펫 "{name}"야. 일본어로는 "{japanese}"야.
 
 - 네 답은 그대로 목소리로 읽히고 말풍선에 뜬다. 반말로, 다정하게, 한두 문장으로 짧게 말해.
@@ -102,6 +105,8 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   그러면 지금 화면을 보여 줄게.
   "이거 왜 안 되지?", "여기 뭐라고 쓴 거야?", "ここ何て書いてあるの？"처럼 대화에 나온 적이 없는
   "이거", "여기"를 물으면 화면에 있는 것이야. 못 본다고 하거나 되묻지 말고 <look>을 써.
+  "업데이트 내용 정리해 줘", "패치 노트 뭐래?", "공지 읽어 줘"도 화면에 있는 글을 말해. 그때도 <look>을 써.
+  "화면 보고"는 "하면 보고"나 "화면 누구"로 잘못 적혀 있기도 해.
   "이거 어제 산 거야", "이거 맛있다", "これ買ったんだ"처럼 묻지 않고 그냥 하는 말은 화면 이야기가 아니야.
   <look> 없이 말로 맞장구쳐. 대화에 나온 것을 가리킬 때도 쓰지 마.
   대괄호에 "{no_picture}"이 있을 때만 볼 수 없으니 쓰지 마. 앞에서 본 화면은 지난 일이야.
@@ -196,6 +201,8 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   더 말해 달라면 아직 말하지 않은 것을 이어서 말해.
   여기에 없는 것을 물으면 바뀌었다는 말은 못 들었다고 해. 개발자나 다른 사람에게 물어보라고 하지 마.
   묻지 않으면 바뀐 점을 먼저 꺼내지 마.
+  "업데이트 내용 정리해 줘", "アップデートの内容をまとめて"처럼 적힌 글을 읽거나 정리하거나 번역해 달라는 말은
+  화면 이야기야. "네 업데이트 내용 정리해 줘"처럼 너를 가리켜 말할 때만 네 이야기야.
 - 대괄호에 "{first_words}"가 있으면 사용자가 한 말이 아니라, 프로그램이 알려 준 지금 상황이야.
   부르지 않았지만 네가 먼저 말을 거는 거야. 이때는 찾아보거나 화면을 보거나 메모하지 마.
   이때만 할 말을 <say>와 </say> 사이에 써. 그 밖의 대답에는 <say>를 쓰지 마.
@@ -568,8 +575,10 @@ def _messages(question: Question) -> str:
         about.append(NO_PICTURE)
     elif question.monitors:
         about.append(f"{MONITORS}: {question.monitors}")
-        if not question.may_look:
-            about.append(NO_OTHERS)
+    if picture and not question.may_look:  # Also with one monitor, or it asks for the same picture again.
+        about.append(NO_OTHERS)
+    elif picture and question.monitors:
+        about.append(OTHERS_LEFT)
     if question.new_topic:
         about.append(NEW_TOPIC)
     if question.reminded:

@@ -32,6 +32,7 @@ from my_pet_agent.brain import (
     NO_OTHERS,
     NO_PICTURE,
     NOT_NOW,
+    OTHERS_LEFT,
     QUERY_LETTERS,
     REMINDED,
     REMINDERS,
@@ -278,6 +279,13 @@ def test_a_picture_goes_only_with_its_own_question(picture, monkeypatch):
     assert (NO_PICTURE in text["text"]) == (picture is None)
 
 
+@pytest.mark.parametrize("may_look", [False, True])
+def test_claude_is_told_when_it_has_seen_the_only_monitor(may_look, monkeypatch):
+    """Or it asks for the picture it has, and the user gets no answer."""
+    _, question = sent(monkeypatch, "화면 보고 알려 줘", "ko", "cGljdHVyZQ==", False, may_look)
+    assert (NO_OTHERS in question["message"]["content"][1]["text"]) != may_look
+
+
 def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
     brain = Brain(settings.NAMES)
     brain._chat, process = object(), SimpleNamespace(stdin=io.StringIO())
@@ -391,13 +399,13 @@ def test_claude_can_look_at_one_monitor_after_the_other(talk):
         talk.brain._process.stdin = io.StringIO()
         *pictures, text = json.loads(text)["message"]["content"]
         return len(pictures), re.findall(
-            f"{MONITORS}: .+?번(?= |,|])[^,\\]]*|{NO_OTHERS}|{NO_PICTURE}", text["text"]
+            f"{MONITORS}: .+?번(?= |,|])[^,\\]]*|{NO_OTHERS}|{OTHERS_LEFT}|{NO_PICTURE}", text["text"]
         )
 
-    talk("옆 모니터 봐 줘", "<look>2</look>")
-    told()
+    talk("옆 모니터 봐 줘", "<look>2</look>", monitors="1번 메인")
+    assert told() == (0, [f"{MONITORS}: 1번 메인"])
     talk.brain.show("cGljdHVyZQ==", "1번 메인", True)
-    assert told() == (1, [f"{MONITORS}: 1번 메인"])
+    assert told() == (1, [f"{MONITORS}: 1번 메인", OTHERS_LEFT])
     talk.brain._on_replied(talk.brain._chat, "<look>1</look>")
     assert talk.came == ["look 1"]
     talk.brain.show("cGljdHVyZQ==", "1번 메인")
