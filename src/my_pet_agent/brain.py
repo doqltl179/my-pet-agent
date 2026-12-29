@@ -79,17 +79,31 @@ ASKS_TO_REMEMBER = re.compile(
 ABOUT_REMOVING = re.compile(
     "지[우워울웠]|삭제|빼(?!고)|뺐|消[しさえ去]|けし|削除"
 )  # Only together with <forget>.
-# Any mark: a memo, one that is closed, or one with a short value.
+# Any mark: one that is closed, or not closed but with its value.
+MARK_NAMES = "(?P<memo>memo|메모|メモ)|(?P<fact>remember|forget)|remind|unremind|record|translate|sleep|look"
+MARK_TAG = re.compile(
+    r"<[\s/]*(?:" + re.sub(r"\?P<\w+>", "?:", MARK_NAMES) + r")(?![a-z])[^<>]*>", re.IGNORECASE
+)
+_SAME = r"(?(memo)(?:memo|메모|メモ)|(?(fact)(?:remember|forget)|(?P=name)))"
 MARK = re.compile(
-    memos.MEMO.pattern
-    + r"|<[\s/]*(?P<name>remind|unremind|record|remember|forget|translate|sleep|look)(?![a-z])[^<>]*>"
-    r"(?:(?:(?!<\s*(?P=name)\b).)*?(?P<end><\s*/\s*(?P=name)\s*>)"
-    r"|\s*(?:(?:on|off|ko|ja)(?![a-z])|\d[\d,\s]*))?",
+    rf"<[\s/]*(?P<name>{MARK_NAMES})(?![a-z])[^<>]*>"
+    rf"(?:(?:(?!<\s*{_SAME}).)*?(?P<end><\s*/\s*{_SAME}\s*>)"
+    r"|\s*(?:(?:on|off|ko|ja)(?![a-z])|없음|なし|\{[^<{}]*\}?|\d[\d,\s]*(?:번(?:\s*모니터)?)?)"
+    rf"|(?P<open>(?(memo)|(?(fact)|(?!)))(?:(?!{MARK_TAG.pattern}).)*))?",
     re.IGNORECASE | re.DOTALL,
 )
 # These only end something, so the pet must never say that it did while it did not.
 ENDS = re.compile(r"<\s*(?:record|translate|look)\s*>\s*off", re.IGNORECASE)
 QUOTES = "`*\"'“”‘’「」『』"
+QUOTED = re.compile(
+    r"```.*?```|`[^`]*`|\*\*.*?\*\*|\"[^\"]*\"|(?<!\w)'[^']*'|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』",
+    re.DOTALL,
+)
+# What follows a mark that is only read out: "라고 적혀 있어", "을 붙이래" or "って書いてある".
+READ_OUT = re.compile(
+    r"\s*(?:이?라[고는]|이?란\s|이렇게\s*(?:적혀|쓰여|써\s?있|나와|돼|되어)|って|という|と[い書]|こう書)"
+    r"|(?:[을를은는이가도의에로와과]|에서|으로)\s|を|が(?!ん)|は(?![いやじっ])"
+)
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -579,28 +593,42 @@ class Brain(QObject):
 
 
 def own_marks_only(text: str) -> str:
-    """Without the marks that Claude only reads out from the screen or the web: those inside a sentence."""
+    """Without the marks that Claude only reads out from the screen or the web, quoted or in a sentence."""
 
     def blank(mark: re.Match) -> str:
-        return " " * len(mark[0])
+        said = mark["open"] or ""
+        return " " * (len(mark[0]) - len(said)) + said
 
-    words = SAY_TAG.sub(blank, MARK.sub(blank, text))
+    words = SAY_TAG.sub(lambda tag: " " * len(tag[0]), MARK.sub(blank, text))
+    anything = re.search(r"\w", words) is not None
+    words = QUOTED.sub(lambda quoted: "_" * len(quoted[0]), words)
+
+    def is_own(mark: re.Match) -> bool:
+        before, after = words[: mark.start()].rstrip(), words[mark.end() :]
+        name = mark["name"].lower()
+        if ENDS.match(mark[0]) or (name == "look" and not anything):
+            return True
+        quoted = words[mark.start()] == "_" or (before[-1:] or " ") in QUOTES
+        if quoted or (after.lstrip()[:1] or " ") in QUOTES or READ_OUT.match(after):
+            return False
+        ended = re.search(r"[\w:：,、(-]$", before) is None  # The sentence before the mark.
+        if mark["open"]:
+            told = mark["fact"] and re.search("라고|적혀|쓰여|って|と書", mark["open"])
+            return ended and not told and not READ_OUT.match(mark["open"])
+        if mark["memo"]:
+            return True
+        if not re.search(r"\w", after):  # In Korean and Japanese the verb of such a sentence comes after it.
+            return not before.endswith((":", "："))
+        if name == "look":  # Without other words, or at the end of them.
+            return not re.search(r"\w", before)
+        return ended and (mark["end"] is not None or name in ("sleep", "remind"))
 
     def keep(mark: re.Match) -> str:
-        before, after = words[: mark.start()], words[mark.end() :]
-        only = mark["name"] and mark["name"].lower() == "look" and not re.search(r"\w", words)
-        if ENDS.match(mark[0]) or only:
-            own = True
-        elif before[-1:] in (*QUOTES, ":") or after[:1] in tuple(QUOTES) or re.match(r"\w", after):
-            own = False
-        elif not re.search(
-            r"\w", after
-        ):  # In Korean and Japanese the verb of such a sentence comes after it.
-            own = not before.rstrip().endswith((":", "："))
-        else:
-            whole = not mark["name"] or mark["end"] or mark["name"].lower() in ("sleep", "look")
-            own = whole and re.search(r"(?:^|[^\w\s:：,、(-])\s*$", before) is not None
-        return mark[0] if own else " "
+        if not is_own(mark):
+            return " " + (mark["open"] or "")
+        tag, rest = re.match(r"(<[^<>]*>)(.*)", mark[0], re.DOTALL).groups()
+        end = mark["end"] or ""  # A memo may copy other marks from the screen.
+        return tag + MARK_TAG.sub(" ", rest[: len(rest) - len(end)]) + end
 
     return MARK.sub(keep, text)
 

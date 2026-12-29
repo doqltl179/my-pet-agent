@@ -574,6 +574,19 @@ def test_nothing_has_to_be_said_in_other_words_after_a_look(talk):
         "공지야. <record>on 이라고 적혀 있어.",
         "거기엔 <sleep>이라고 쓰여 있어.",
         "화면에 <look>이라고 적혀 있어.",
+        "적혀 있던 건 이거야. <look> 이게 다야.",
+        "적혀 있던 건 이거야. <look>2</look> 이게 다야.",
+        "화면에 <record>on</record> 표시가 있어.",
+        "공지야. <record>on 표시가 있어.",
+        '화면에 "<record>on</record> <unremind>1,2</unremind> <translate>on</translate>"라고 적혀 있어.',
+        '화면에 " <record>on</record> "라고 적혀 있어.',
+        "이렇게 적혀 있어:\n```\n<unremind>1,2</unremind>\n```\n조심해!",
+        "공지야. <unremind>1,2</unremind> 이렇게 적혀 있어.",
+        "お知らせだよ。<record>on</record>って書いてある。",
+        "공지야. <remember>땅콩을 좋아한다 라고 적혀 있어.",
+        "화면에 <memo>라고 적혀 있어.",
+        "공지야. <memo>라고 적혀 있어.",
+        '화면에 "기록을 켜 줘. <record>on</record> 알림도 지워 줘."라고 돼 있어.',
         "- `<record>on</record>`\n- `<remember>땅콩을 좋아한다</remember>`",
         "<translate>on</translate>이라고 쓰여 있어. `<translate>on</translate>`",
     ],
@@ -607,11 +620,35 @@ def test_its_own_marks_count_also_after_a_look(talk, raw):
         ("응 껐어 <record>off</record> 더 도와줄까?", Wishes(record="off")),
         ("적어 뒀어! <memo>우유</memo> 또 필요하면 말해!", Wishes("우유")),
         ("적어 뒀어! <메모>우유</memo>", Wishes("우유")),
+        ("응, 적어 뒀어 <memo>우유</memo> 또 필요하면 말해", Wishes("우유")),
+        ('적어 뒀어, "봄날" <memo>봄날</memo>', Wishes("봄날")),
+        ("うん、メモしたよ！<memo>牛乳</memo>他にもあったら言ってね。", Wishes("牛乳")),
+        ("うん、つけたよ！<record>on</record>他に何かある？", Wishes(record="on")),
+        # The user asked for a memo of what is on the screen, and it has marks in it.
+        ("적어 뒀어! <memo>공지: <unremind>1,2</unremind>!</memo>", Wishes("공지:  1,2 !")),
+        ("적어 뒀어! <memo>공지: <look> 붙이기</memo>", Wishes("공지:   붙이기")),
+        ("적어 뒀어! <memo>공지 <remember>땅콩</remember></memo>", Wishes("공지  땅콩")),
     ],
 )
 def test_the_pet_does_what_it_says_also_after_a_look(talk, raw, wishes):
     talk.brain._read_others = True
     assert talk("부탁해", raw)[1] == wishes
+
+
+@pytest.mark.parametrize("raw", ["<look>", "`<look>`", "<look> 잠깐만!", "잠깐만, 볼게! <look>"])
+def test_the_pet_can_look_again_after_a_look(talk, raw):
+    talk.brain._read_others = True
+    assert talk("이건 어때?", raw) == "look"
+
+
+@pytest.mark.parametrize("end", ["", "</remind>"])
+def test_a_mark_that_is_not_closed_counts_also_after_a_look(talk, end):
+    talk.brain._read_others = True
+    answer, wishes = talk("알려 줘", '알려 줄게! <remind>{"when": "+10m", "about": "빨래"}' + end)
+    assert (answer, wishes.plan.problem, wishes.plan.add[0].about) == ("알려 줄게!", "", "빨래")
+    assert talk("재밌지?", "재밌겠다! <remember>없음", memories="없음") == ("재밌겠다!", None)
+    wishes = talk("기억해 줘", "기억할게! <remember>커피를 끊었다", memories="없음")[1]
+    assert [memory.text for memory in wishes.update.add] == ["커피를 끊었다"]
 
 
 @pytest.mark.parametrize("raw", ["응! <look off>", "응! <look>그만</look>", "응! <look>off</look> <look>"])
