@@ -29,6 +29,7 @@ SPEECH_DETECTOR_SHA256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23a
 
 
 REPORT_SECONDS = 0.5
+_detector = threading.Lock()  # The microphone and the sound of the PC may both be waiting for it.
 
 Progress = Callable[[float, float], None]  # Bytes downloaded and bytes in all.
 
@@ -87,11 +88,12 @@ def amount(done: float, total: float) -> str:
 
 def fetch_speech_detector() -> Path:
     path = HOME / "silero_vad.onnx"
-    if not path.exists():
-        with urllib.request.urlopen(SPEECH_DETECTOR_URL, timeout=30) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != SPEECH_DETECTOR_SHA256:
-            raise RuntimeError("내려받은 음성 감지 모델이 예상한 파일과 다릅니다.")
-        HOME.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    with _detector:
+        if not path.exists():
+            with urllib.request.urlopen(SPEECH_DETECTOR_URL, timeout=30) as response:
+                data = response.read()
+            if hashlib.sha256(data).hexdigest() != SPEECH_DETECTOR_SHA256:
+                raise RuntimeError("내려받은 음성 감지 모델이 예상한 파일과 다릅니다.")
+            HOME.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
     return path
