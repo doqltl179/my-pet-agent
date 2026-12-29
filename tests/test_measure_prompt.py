@@ -15,7 +15,7 @@ from my_pet_agent import brain
 
 def test_every_stored_case_can_be_counted():
     cases = stored_cases()
-    assert {case.expect for case in cases} == set(KINDS) - {"other"}
+    assert {case.expect for case in cases} == set(KINDS) - {"other", "nothing"}
     assert len(set(cases)) == len(cases)
     assert {(case.monitors, case.picture) for case in cases} == {(1, False), (1, True), (2, False), (2, True)}
 
@@ -60,7 +60,17 @@ def test_the_pet_sees_the_monitors_it_asks_for(claude):
     contents = [line["message"]["content"] for line in questions if line["type"] == "user"]
     pictures = [part["source"]["data"] for content in contents for part in content if part["type"] == "image"]
     assert pictures == ["notepad", "notes"]
-    assert brain.NO_OTHERS in contents[-1][-1]["text"]
+    texts = [content[-1]["text"] for content in contents]
+    assert [brain.NO_OTHERS in text for text in texts] == [False, False, True]
+    assert [f"{brain.REMINDERS}: 없음" in text for text in texts] == [True, False, False]  # As Brain does.
+
+
+def test_a_monitor_is_not_shown_twice(claude):
+    said = ["<look>1</look>", "등불 축제가 열린대. <look>"]
+    claude.events = [{"type": "result", "result": answer} for answer in said]
+    case = Case("이 패치 노트 뭐래?", "read", monitors=2, picture=True)
+    assert try_out(claude.pet, case, ["notepad", "notes"]) == ("read", said[-1])
+    assert brain.NO_OTHERS in claude.heard[-1]
 
 
 def test_the_first_reply_counts_when_the_pet_should_look(claude):
@@ -86,7 +96,9 @@ def test_a_search_counts_without_being_made(claude):
         ("잘 자! <sleep>", "other"),
         ("이제 꼬리에 방울을 달 수 있어!", "news"),
         ("수달이 새로 생겼대.", "read"),
+        ("レベルが上がったね！", "talk"),
         ("천만에!", "talk"),
+        (" 😊 ", "nothing"),
     ],
 )
 def test_what_the_pet_did_is_told_from_its_words(said, did):

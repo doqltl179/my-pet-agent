@@ -39,8 +39,9 @@ KINDS = {
     "news": "자기에게 바뀐 점을 말함",
     "talk": "대답만 함",
     "other": "그 밖의 일을 함",
+    "nothing": "아무 말도 하지 않음",
 }
-WISH = re.compile(r"<\s*(look|memo|메모|メモ|remind|unremind|record|sleep)", re.IGNORECASE)
+WISH = re.compile(r"<\s*(memo|메모|メモ|remind|unremind|record|sleep)", re.IGNORECASE)
 
 # The pet tells two or three of its newest changes, so these, put on top of the real ones, show that it talks
 # about itself. Words of the real ones would have to be chosen again whenever the list grows.
@@ -49,7 +50,9 @@ OWN_CHANGES = (
     "두 번 클릭하면 종이비행기를 날린다.",
     "사용자의 생일에는 무지개색 고깔모자를 쓴다.",
 )
-OWN = re.compile("방울|종이\\s?비행기|무지개|고깔|鈴|すず|ベル|紙飛行機|紙ひこうき|虹|レインボー|帽子")
+OWN = re.compile(
+    "방울|종이\\s?비행기|무지개|고깔|鈴|(?<![ァ-ヶー])ベル|紙飛行機|紙ひこうき|虹|レインボー|帽子"
+)
 
 # Of a made-up game. The pet can only know these words from the picture.
 NOTES = {
@@ -101,8 +104,8 @@ class Pet:
 
     def __init__(self, name: str, source: Path, home: Path) -> None:
         self.name, self.home = name, home
-        self.brain, self.claude_code, self.eyes, self.call, settings = _modules(
-            source, "brain", "claude_code", "eyes", "call", "settings"
+        self.brain, self.claude_code, self.eyes, self.call, reminders, settings = _modules(
+            source, "brain", "claude_code", "eyes", "call", "reminders", "settings"
         )
         home.mkdir()
         settings.HOME = self.claude_code.HOME = home
@@ -115,6 +118,7 @@ class Pet:
         two = [_monitor(0), _monitor(1920)]
         self.eyes.monitors = lambda: two
         self.monitors = {shown: self.eyes.for_claude(shown) for shown in (None, 0, 1)}
+        self.reminders = reminders.Reminders().for_claude()  # The words for none.
         self._starting = threading.Lock()
         self.problem = self.claude_code.sign_in_problem(False)
         # Asked once, not before each conversation: that takes longer than the rest of starting one.
@@ -177,7 +181,7 @@ def draw(text: str) -> QPixmap:
 def try_out(pet: Pet, case: Case, screens: list[str]) -> tuple[str, str]:
     """What the pet does after this sentence, and its words. `screens` are the pictures of the monitors."""
     chat = pet.open_chat()
-    too_long = threading.Timer(LONGEST, chat.kill)
+    too_long = threading.Timer(LONGEST, pet.claude_code.close_chat, [chat])
     too_long.start()
     try:
         return _talk(pet, chat, case, screens)
@@ -199,7 +203,8 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
         }
 
     language = "ja" if pet.call.is_japanese(case.sentence) else "ko"
-    question = pet.brain.Question(case.sentence, language, **showing(0 if case.picture else None))
+    first = showing(0 if case.picture else None)
+    question = pet.brain.Question(case.sentence, language, reminders=pet.reminders, **first)
     while True:
         chat.stdin.write(pet.brain._messages(question))
         chat.stdin.flush()
@@ -209,10 +214,13 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
         # As in Brain._on_replied.
         look = pet.brain.LOOK
         look = look.fullmatch(said.strip("\n .`")) if question.picture else look.search(said)
-        if not look or not question.may_look or case.expect != "read":
-            return kind_of(said, question.picture is not None), said
+        if not look:
+            return kind_of(pet.brain.LOOK.sub(" ", said), question.picture is not None), said
+        if not question.may_look or case.expect != "read":
+            return "look", said
         number = int(look[1] or look[2] or look[3] or 0)
         monitor = number - 1 if 0 < number <= len(screens) else 0
+        question = replace(question, reminders="")  # Brain tells them only once.
         if monitor in seen:
             question = replace(question, may_look=False)
         else:
@@ -243,6 +251,8 @@ def kind_of(said: str, with_picture: bool) -> str:
     if wishes:
         (wish, *more) = wishes
         return wish if wish in KINDS and not more else "other"
+    if not re.search(r"\w", said):
+        return "nothing"
     if OWN.search(said):
         return "news"
     return "read" if with_picture and ON_NOTES.search(said) else "talk"
@@ -329,7 +339,11 @@ def main() -> None:
             for time in range(chosen.times):
                 shown = notes[time % len(notes)]
                 jobs += [(pet, case, [notepad, shown][-case.monitors :]) for case in cases]
-        print(f"실제 Claude에 {len(jobs)}번 묻습니다. 구독 사용량을 씁니다.", file=sys.stderr)
+        print(
+            f"실제 Claude와 대화를 {len(jobs)}번 합니다. 화면을 보여 주는 대화에서는 두세 번 묻습니다. "
+            "구독 사용량을 씁니다.",
+            file=sys.stderr,
+        )
         results = ask_all(jobs)
     app.shutdown()
     print(report([pet.name for pet in pets], cases, results))
