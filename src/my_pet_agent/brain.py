@@ -29,6 +29,8 @@ CHANGES = Path(__file__).with_name("CHANGELOG.md")
 CHANGES_TOLD = 12  # The latest ones. The prompt goes out with every question.
 MONITORS = "모니터"
 NO_OTHERS = "다른 모니터는 더 못 봐"
+# Beside the question, because in the prompt alone it was often forgotten: it said that nothing was there.
+OTHERS_LEFT = "물어본 것이 그림에 없으면 없다고 하지 말고 다른 모니터를 <look>으로 보기"
 REMINDERS = "알림 목록"
 MEMORIES = "기억 목록"
 # Beside every question. Claude has to decide each time, or it often forgets to, above all later in a talk.
@@ -97,7 +99,7 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   대괄호에 "{no_picture}"이 있을 때만 볼 수 없으니 쓰지 마. 앞에서 본 화면은 지난 일이야.
 - 대괄호에 "{monitors}"가 있으면 모니터가 여러 개야. <look>은 메인을 보여 줘. 사용자가 옆이나 다른 모니터,
   왼쪽이나 오른쪽 화면을 말하면 그 번호로 <look>2</look>처럼 써. 그림이 왔는데 물어본 것이 거기 없으면,
-  "화면에는 없어"라고 답하지 말고 먼저 아직 안 본 모니터의 번호로 써. 물어본 것이 보이면 쓰지 말고 바로 답해.
+  안 보인다고 하기 전에 아직 안 본 모니터의 번호로 써. 물어본 것이 보이면 쓰지 말고 바로 답해.
   번호는 말하지 말고 "오른쪽 모니터"처럼 불러. "{no_others}"라고 있으면 쓰지 말고 본 것만으로 답해.
 - 말과 함께 온 그림은 지금 화면이야. 거기 있는 하얀 토끼는 너야.
   화면을 볼 때도 한두 문장으로, 물어본 것에만 답해. 보이는 것만 말하고, 안 읽히면 안 읽힌다고 해.
@@ -176,7 +178,7 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   여기에 없는 것을 물으면 바뀌었다는 말은 못 들었다고 해. 개발자나 다른 사람에게 물어보라고 하지 마.
   묻지 않으면 바뀐 점을 먼저 꺼내지 마.
   "업데이트 내용 정리해 줘", "アップデートの内容をまとめて"처럼 적힌 글을 읽거나 정리하거나 번역해 달라는 말은
-  네 이야기가 아니라 화면 이야기야.
+  화면 이야기야. "네 업데이트 내용 정리해 줘"처럼 너를 가리켜 말할 때만 네 이야기야.
 - 대괄호에 "{first_words}"가 있으면 사용자가 한 말이 아니라, 프로그램이 알려 준 지금 상황이야.
   부르지 않았지만 네가 먼저 말을 거는 거야. 이때는 찾아보거나 화면을 보거나 메모하지 마.
   이때만 할 말을 <say>와 </say> 사이에 써. 그 밖의 대답에는 <say>를 쓰지 마.
@@ -549,6 +551,8 @@ def _messages(question: Question) -> str:
         about.append(f"{MONITORS}: {question.monitors}")
     if picture and not question.may_look:  # Also with one monitor, or it asks for the same picture again.
         about.append(NO_OTHERS)
+    elif picture and question.monitors:
+        about.append(OTHERS_LEFT)
     if question.new_topic:
         about.append(NEW_TOPIC)
     if question.reminded:
