@@ -28,8 +28,9 @@ class LiveTranslation(QObject):
         self._ears, self._translator = ears, translator
         self.on = False
         self.language = ""  # Everything is told in this one.
-        self._heard: list[str] = []
+        self._heard: list[tuple[str, str]] = []  # Texts and their languages.
         self._told = 0  # How many of these were given to the translator.
+        self._part = 0  # How many of these before the part that is translated now, or waits to be said.
         self._next = ""  # Translated and not said yet.
         self._translating = self._waiting = False
         ears.loading.connect(self.loading)
@@ -47,10 +48,12 @@ class LiveTranslation(QObject):
         self._translator.start(language)
 
     def turn_to(self, language: str) -> None:
-        """Tell what comes from now on in this language instead. The ears need not start again."""
-        self.language = language
-        self._translating, self._next, self._told = False, "", len(self._heard)
+        """Tell in this language what was not said yet. The ears need not start again."""
+        left = self._heard[self._part if self._translating or self._next else self._told :]
+        self._heard, self._told = [heard for heard in left if heard[1] != language], 0
+        self.language, self._translating, self._next = language, False, ""
         self._translator.start(language)
+        self._go_on()
 
     def stop(self) -> None:
         self._ears.stop()
@@ -73,8 +76,8 @@ class LiveTranslation(QObject):
             self.say.emit(text)
         if not self.on or self._translating or self._next or self._told == len(self._heard):
             return
-        text = " ".join(self._heard[self._told :])
-        self._told = len(self._heard)
+        text = " ".join(heard for heard, _ in self._heard[self._told :])
+        self._part, self._told = self._told, len(self._heard)
         self._translating = True
         letters = len(text) + len(re.findall(LONG_LETTERS, text))
         self._translator.translate(text, late=letters > LATE_LETTERS)
@@ -85,7 +88,7 @@ class LiveTranslation(QObject):
 
     def _on_heard(self, text: str, language: str) -> None:
         if self.on and language != self.language:
-            self._heard.append(text)
+            self._heard.append((text, language))
             self._go_on()
 
     def _on_translated(self, text: str) -> None:

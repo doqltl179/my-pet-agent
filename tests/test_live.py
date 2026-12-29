@@ -112,13 +112,27 @@ def test_it_keeps_listening_while_somebody_else_speaks(live):
 
 
 def test_it_can_go_on_in_another_language(live):
-    live.ears.heard.emit("One.", "en")
+    live.ears.heard.emit("Zero.", "en")
+    live.translator.translated.emit("영.")
+    live.ears.heard.emit("One.", "en")  # Not said yet when the language changes.
+    live.ears.heard.emit("二。", "ja")
     live.turn_to("ja")
     assert (live.on, live.ears.on, live.translator.language) == (True, True, "ja")
-    live.ears.heard.emit("둘.", "ko")
-    live.ears.heard.emit("三。", "ja")  # Nobody needs this one now.
-    live.translator.translated.emit("2。")
-    assert asked(live) == ["One.", "둘."] and live.told == ["2。"]
+    live.ears.heard.emit("셋.", "ko")
+    live.ears.heard.emit("四。", "ja")  # Nobody needs this one now.
+    live.said()
+    live.translator.translated.emit("1。")
+    assert asked(live) == ["Zero.", "One.", "One.", "셋."] and live.told == ["영.", "1。"]
+
+
+def test_what_waits_to_be_said_is_told_in_the_other_language(live):
+    live.wait()
+    live.ears.heard.emit("One.", "en")
+    live.translator.translated.emit("하나.")
+    live.turn_to("ja")
+    live.said()
+    live.translator.translated.emit("1。")
+    assert asked(live) == ["One.", "One."] and live.told == ["1。"]
 
 
 def test_after_the_end_nothing_comes(live):
