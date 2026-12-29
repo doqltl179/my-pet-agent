@@ -243,6 +243,8 @@ class Pet(QObject):
         self._told_tenth = -1
         self._told_at = 0.0
         self._answer = self._memo = ""  # What it says, and what the bubble shows below that.
+        # The memo and its seconds until the voice is done, because a screen reader reads it only then.
+        self._untold: tuple[str, float] = "", 0
         self._answer_seconds = ANSWER_SECONDS
         self._reminded = ""  # What it has just reminded the user of, until Claude knows it.
         self._talked = True  # Not only a reminder, which Claude does not hear of until the user answers.
@@ -524,7 +526,8 @@ class Pet(QObject):
 
     def _on_speaking(self) -> None:
         self._hearing = True
-        self._over = self._said if self.state == "talking" else ""
+        reads = time.monotonic() < self._read_until and screen_reader_running()  # The search words, still.
+        self._over = self._said if self.state == "talking" and not reads else ""
         self._greet.stop()
         if self.state == "open":
             self._talk_on.start(max(SENTENCE_MS, self._talk_on.remainingTime()))
@@ -552,16 +555,23 @@ class Pet(QObject):
             return
         named = says_name(text) and not says_name(over)  # Or it may have said its name itself.
         called = named and is_call(text)
-        may_be_for_it = self.state == "open" or (over and self._may_be_interrupted())
+        meanwhile = over or self._meanwhile
+        may_be_for_it = self.state == "open" or (meanwhile and self._may_be_interrupted())
         if not called and (not may_be_for_it or (is_echo(text, over) and not named)):
             return  # Somebody else says it, or it comes out of the speakers.
         if self._meanwhile:
+            self._heed_a_no(text)
             if self._more:
-                text = f"{self._more[0]} {text}"
+                text, over = f"{self._more[0]} {text}", self._more[2] or over
             self._more = text, language, over
             if called:
                 self._stop_talking()
             return
+        self._take(text, language, over)
+
+    def _take(self, text: str, language: str, over: str) -> None:
+        """These words may be for the pet."""
+        called = is_call(text) and not says_name(over)
         if called and self.state != "open":
             self._quiet_until, self._name_needed = datetime.min, False
             self.window.hop()
@@ -595,8 +605,8 @@ class Pet(QObject):
         for timer in (self._greet, self._talk_on, self._forget, self._listen_again):
             timer.stop()
         self.ears.language = language
-        if not over:
-            self._memo = ""  # It belongs to an older answer.
+        if self._untold[0] or not over:  # Otherwise it belongs to an older answer.
+            self._memo = self._untold[0]
         picture = self._look(text)
         self._set_state("thinking")
         if picture:
@@ -610,13 +620,17 @@ class Pet(QObject):
         for timer in (self._greet, self._talk_on, self._forget):
             timer.stop()
         self._meanwhile = text, language, over
-        self._may_look = not eyes.refuses_to_show(text)
+        self._may_look = True
+        self._heed_a_no(text)
         if self.state != "talking":  # It has just finished.
             self._set_state("talking")
         self._put_to_claude(Question(text, language, over=over))
 
     def _put_to_claude(self, question: Question) -> None:
         self._talked = True
+        if self._start_after_answer:  # The conversation before knows an old name or too much.
+            self._start_after_answer = False
+            self.brain.start()
         self._seen = {self._monitor} if question.picture else set()
         known = {"new_topic": self._new_topic, "may_look": self._may_look and self._sees_more()}
         known |= {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
@@ -630,14 +644,27 @@ class Pet(QObject):
 
     def _break_off(self) -> None:
         """What Claude thought about meanwhile was for the pet, so that comes first now."""
-        if not self._meanwhile:
+        if not self._meanwhile or self.state == "thinking":
             return
         self.ears.language = self._meanwhile[1]
-        self._meanwhile = self._more = None
         self._listen_again.stop()
         self._set_state("thinking")
         if self._unsaid:
             self.voice.send(HUSH)
+
+    def _end_meanwhile(self) -> tuple[str, str, str] | None:
+        """Claude is done with it. Returns what the user has said since."""
+        self._break_off()
+        more, self._meanwhile, self._more = self._more, None, None
+        return more
+
+    def _asks_again(self) -> bool:
+        """Ask once more with everything, when the user had not said all of it."""
+        asked = self._meanwhile
+        more = self._end_meanwhile()
+        if more:
+            self._ask(f"{asked[0]} {more[0]}", asked[1], asked[2])
+        return more is not None
 
     def _on_had_enough(self) -> None:
         if self.state == "thinking":  # It has stopped already.
@@ -650,25 +677,21 @@ class Pet(QObject):
         if self.state != "talking":
             self._on_had_enough()  # There is nothing to go on with.
             return
-        self._hear_more()
-        done = not self._meanwhile and not self._unsaid and not self._listen_again.isActive()
-        if self.state == "talking" and done:
+        self._meanwhile = None
+        if not self._unsaid and not self._listen_again.isActive():
             self._stay_open()
+        self._hear_more()
 
     def _hear_more(self) -> None:
         """Go on with what was said while Claude was thinking about the words before."""
         more, self._meanwhile, self._more = self._more, None, None
-        if more:
-            self._hear(*more)
+        if more and self.state in ("open", "talking"):
+            self._take(*more)
 
     def _look(self, text: str) -> str | None:
         """A picture of the screen, but only from a request to look until the end of that conversation."""
-        self._may_look = not eyes.refuses_to_show(text)
-        if not self._may_look:
-            self._stop_watching()
-        elif eyes.asks_to_stop(text):
-            self._watch(False)
-        elif eyes.asks_to_look(text):
+        self._may_look = True
+        if not self._heed_a_no(text) and eyes.asks_to_look(text):
             self._watch(True)
             self._told_not_to_look = False
         if self._may_look and eyes.names_a_monitor(text) and len(eyes.monitors()) > 1:
@@ -680,9 +703,21 @@ class Pet(QObject):
             self._watch(False)
         return picture
 
+    def _heed_a_no(self, text: str) -> bool:
+        """Close the eyes at once, whatever Claude makes of these words."""
+        if eyes.refuses_to_show(text):
+            self._may_look = False
+            self._stop_watching()
+        elif eyes.asks_to_stop(text):
+            self._watch(False)
+        else:
+            return False
+        return True
+
     def _on_wants_to_look(self, number: int) -> None:
         """Claude found that it cannot answer without the screen, or without another monitor."""
-        self._break_off()
+        if self._asks_again():
+            return
         monitors = eyes.monitors()
         monitor = number - 1 if 0 < number <= len(monitors) else 0
         may_look = self._may_look and monitor not in self._seen
@@ -949,10 +984,7 @@ class Pet(QObject):
         self._read_until = max(time.monotonic(), self._read_until) + reading_seconds(shown)
 
     def _on_answered(self, text: str) -> None:
-        asked, more = self._meanwhile, self._more
-        self._break_off()
-        if asked and more:  # The user had not said all of it.
-            self._ask(f"{asked[0]} {more[0]}", asked[1], asked[2])
+        if self._asks_again():
             return
         self._brain_problem = None
         if self._moment:
@@ -963,7 +995,7 @@ class Pet(QObject):
             self._reply(text)
 
     def _on_wished(self, text: str, wishes: Wishes) -> None:
-        self._break_off()
+        more = self._end_meanwhile()
         self._brain_problem = None
         self._drop_reminded()
         translated, done = self.live.on, []
@@ -984,8 +1016,13 @@ class Pet(QObject):
             self._quiet_until = datetime.now() + QUIET
             if wishes.translate in ("", "off"):
                 self._end_translation()
+        shown = "".join(shown for _, shown in done)
+        if more:  # Claude knows only what was said first, and that is done now.
+            self._keep_untold(f"\n\n{problems}{shown}" if problems else shown, ANSWER_SECONDS)
+            self._ask(*more)
+            return
         self._listens_first = translated and (problems or text).endswith(ASKS)
-        self._reply(problems or text, "".join(shown for _, shown in done))
+        self._reply(problems or text, shown)
 
     def _keep_memo(self, memo: str) -> tuple[str, str]:
         """What to say when it went wrong, and what the bubble shows."""
@@ -1083,12 +1120,18 @@ class Pet(QObject):
 
     def _reply(self, text: str, memo: str = "", seconds: float = ANSWER_SECONDS, aloud: bool = True) -> None:
         self._talk_on.stop()
-        self._answer, self._memo, self._answer_seconds = text, memo, seconds
+        self._keep_untold(memo, seconds)
+        self._answer, (self._memo, self._answer_seconds) = text, self._untold
         self._set_state("talking")
         if text and self._voice_ready and aloud:  # No text would only stop the voice.
             self._say(text)
         else:
             self._show_only()
+
+    def _keep_untold(self, memo: str, seconds: float) -> None:
+        """Together with what was cut off before everybody could read it."""
+        before, left = self._untold
+        self._untold = memo + before, max(seconds, left) if before else seconds
 
     def _say(self, text: str) -> None:
         self._unsaid += 1
@@ -1120,6 +1163,7 @@ class Pet(QObject):
 
     def _listen_after(self, reading: float, unread: str) -> None:
         """Listen again, but not while a screen reader says the text aloud: the pet must not answer that."""
+        self._untold = "", 0
         self._unread = f"\n\n{unread.strip()}" if unread else ""
         self._shown_until = time.monotonic() + (reading if unread else 0)
         left = max(0, self._read_until - time.monotonic()) + reading
@@ -1142,6 +1186,8 @@ class Pet(QObject):
             self.window.set_mouth(value)
         elif name == "finished":
             self._unsaid -= 1
+            if not self._unsaid:
+                self._said = ""
             self.window.set_mouth(0)  # It may have been stopped in the middle of a word.
             if self.state == "translating" and not self._unsaid:
                 self.bubble.say(self._answer + self._memo, ANSWER_SECONDS, aloud=True)
@@ -1188,7 +1234,7 @@ class Pet(QObject):
         self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
 
     def _on_brain_failed(self, reason: str) -> None:
-        self._break_off()
+        self._end_meanwhile()
         if self._moment:  # The user asked nothing, so there is nothing to explain.
             self._end_moment()
             return
@@ -1197,9 +1243,7 @@ class Pet(QObject):
             self._reply(SEARCH_FAILED[self.ears.language], f"\n\n{reason}")
             return
         self._watch(False)
-        self._answer, self._memo, self._answer_seconds = reason, "", ANSWER_SECONDS
-        self._set_state("talking")
-        self._show_only()  # And stay awake, so that the user can simply say it again.
+        self._reply(reason, aloud=False)  # And stay awake, so that the user can simply say it again.
 
     def _stay_open(self) -> None:
         if self._meanwhile:  # What Claude finds out decides how it goes on.
@@ -1226,7 +1270,7 @@ class Pet(QObject):
         if self.live.on:
             talk_on = TALK_ON_TRANSLATING_MS
         self._open_until = time.monotonic() + talk_on / 1000
-        self._talk_on.start(talk_on)
+        self._talk_on.start(max(SENTENCE_MS, talk_on) if self._hearing else talk_on)
         self._set_state("open")
 
     def _look_for_reader(self) -> None:
@@ -1247,6 +1291,9 @@ class Pet(QObject):
             timer.stop()
         self._watch(False)
         self._meanwhile = self._more = None
+        if self._untold[0]:  # The user called in the middle of the answer, and then said nothing.
+            announce(self.window, self._untold[0].strip())
+            self._untold = "", 0
         self._told_not_to_look = False
         self._name_needed = False
         self._set_state("idle")
@@ -1427,6 +1474,7 @@ class Pet(QObject):
     def _stop_conversation(self, but_translate: bool = False) -> None:
         """Stop waiting for more, but let an answer that is on its way finish."""
         self._drop_moment()
+        self._more = None
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)

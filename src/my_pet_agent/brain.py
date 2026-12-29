@@ -581,7 +581,7 @@ class Brain(QObject):
                 self.answered.emit(answer)
             else:
                 self.kept_quiet.emit()
-        elif goes_on:
+        elif goes_on and not stop_looking:
             self.not_for_it.emit()
         elif hushed and wishes == Wishes():
             self.had_enough.emit()
@@ -702,7 +702,8 @@ def _messages(question: Question) -> str:
     if question.learning:
         about.append(question.learning)
     if question.over:
-        about.append((STOPPED if question.stopped else OVER).format(" ".join(question.over.split())))
+        said = " ".join(re.sub(r'["\[\]]', " ", question.over).split())  # It may come from a web page.
+        about.append((STOPPED if question.stopped else OVER).format(said))
     text = f"[{', '.join(about)}] {question.text}"
     if question.first:
         text += f"\n{HOW_TO_SAY}"

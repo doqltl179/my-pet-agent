@@ -1117,6 +1117,155 @@ def test_the_name_stops_the_pet_also_while_claude_thinks(story):
     assert story.state == "open" and story._greet.isActive()
 
 
+def test_a_wish_is_done_before_what_was_said_since(story, monkeypatch):
+    kept = []
+    monkeypatch.setattr(app.memos, "save", kept.append)
+    interrupt(story, "우유 사라고 적어 줘")
+    interrupt(story, "모모야, 빵도")
+    story.brain.wished.emit("응!", Wishes("우유"))
+    assert kept == ["우유"]
+    assert story.brain.asked[-1] == "모모야, 빵도" and story.state == "thinking"
+    story.brain.wished.emit("빵도 적었어!", Wishes("빵"))
+    assert story.voice.said[-1] == "빵도 적었어!" and "응!" not in story.voice.said
+    assert story._memo == "\n\n메모: 빵\n\n메모: 우유"  # Nobody could read the first one before.
+
+
+def test_a_wish_that_went_wrong_is_told_after_what_was_said_since(story, monkeypatch):
+    monkeypatch.setattr(app.memos, "save", lambda _: (_ for _ in ()).throw(OSError(28, "꽉 찼어")))
+    interrupt(story, "우유 사라고 적어 줘")
+    interrupt(story, "그리고 토끼 이름이 뭐야?")
+    story.brain.wished.emit("응!", Wishes("우유"))
+    story.brain.answered.emit("깡총이야!")
+    assert app.MEMO_FAILED["ko"] in story._memo and "꽉 찼어" in story._memo
+
+
+def test_what_was_said_since_waits_for_the_search(story):
+    interrupt(story, "그거 말고 내일 날씨 알려 줘")
+    interrupt(story, "부산 말이야")
+    asked = len(story.brain.asked)
+    story.brain.searching.emit("내일 날씨")  # Claude takes no other question until this is done.
+    story.brain.searching.emit("내일 서울 날씨")
+    assert len(story.brain.asked) == asked
+    assert story.voice.said == [app.HUSH, app.SEARCH["ko"]]
+    story.brain.answered.emit("서울은 맑대!")
+    assert story.brain.asked[-1] == "그거 말고 내일 날씨 알려 줘 부산 말이야"
+    story.brain.answered.emit("부산은 비 온대!")
+    assert story.voice.said == [app.HUSH, app.SEARCH["ko"], "부산은 비 온대!"]
+
+
+def test_the_pet_does_not_look_after_a_no_that_came_later(story, monkeypatch):
+    monkeypatch.setattr(app.eyes, "picture", lambda _: pytest.fail("It looked."))
+    interrupt(story, "그거 말고 이거 왜 안 되지?")
+    interrupt(story, "아니, 화면은 보지 마")
+    story.brain.wants_to_look.emit(0)
+    assert story.brain.asked[-1] == "그거 말고 이거 왜 안 되지? 아니, 화면은 보지 마"
+    assert story.brain.shown == [] and not story.brain.may_look[-1]
+
+
+@pytest.mark.parametrize("first", [[], ["오, 진짜?"]])
+@pytest.mark.parametrize("words", ["화면 보지 마", "화면 그만 봐"])
+def test_a_no_closes_the_eyes_also_while_the_pet_talks(story, first, words):
+    story._watch(True)
+    for text in [*first, words]:
+        interrupt(story, text)
+    assert not story._watching and story.state == "talking"
+
+
+def test_what_waits_is_forgotten_when_the_user_turns_listening_off(story):
+    interrupt(story, "그거 말고 다른 거")
+    interrupt(story, "화면 봐 줘")
+    story._listening.trigger()
+    asked = len(story.brain.asked)
+    story.brain.answered.emit("그래!")
+    assert len(story.brain.asked) == asked and story.voice.said == [app.HUSH, "그래!"]
+
+
+def test_words_after_the_talk_are_heard_as_always(story):
+    interrupt(story, "오, 진짜?")
+    end_of_speech(story)
+    assert story.state == "talking"  # Until Claude knows.
+    interrupt(story, "내일 비 와?")
+    story.brain.not_for_it.emit()
+    assert story.brain.asked[-1] == "내일 비 와?" and story.brain.over[-1] == ("", True)
+    assert story.state == "thinking"
+
+
+def test_a_new_conversation_starts_before_an_interruption_is_asked(story):
+    story._start_over()
+    started = story.brain.started
+    interrupt(story, "그거 말고 다른 거")
+    assert story.brain.started == started + 1
+    story.brain.answered.emit("그래!")
+    story.voice.event.emit("finished", None)  # What it was saying.
+    end_of_speech(story)
+    assert story.brain.started == started + 1
+
+
+def test_the_pet_waits_for_the_end_of_a_long_sentence(story):
+    story.live.start("ko")
+    story._listens_first = True
+    story.ears.speaking.emit()
+    end_of_speech(story)
+    assert story.state == "open"
+    assert story._talk_on.remainingTime() > app.TALK_ON_TRANSLATING_MS
+
+
+@pytest.mark.parametrize("words", ["그거 말고 다른 거", "모모야, 그거 말고", "모모야"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_what_a_reminder_shows_stays_after_an_interruption(pet, monkeypatch, words, fails):
+    told = []
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    line = pet._memo
+    interrupt(pet, words)
+    if words == "모모야":
+        pet.voice.event.emit("finished", None)
+        pet.ears.heard.emit("내일 비 와?", "ko")
+    monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
+    if fails:
+        pet.brain.failed.emit("연결이 끊겼어.")
+        assert pet.bubble.text == f"연결이 끊겼어.{line}"
+    else:
+        pet.brain.answered.emit("맑대!")
+        pet._unsaid = 1
+        pet.voice.event.emit("started", None)
+        assert pet.bubble.text == f"맑대!{line}"
+        pet.voice.event.emit("finished", None)
+        assert told == [line.strip()]
+    assert pet.bubble._hide.interval() >= app.REMINDER_SECONDS * 1000
+    finish(pet._listen_again)
+    pet.ears.heard.emit("고마워", "ko")
+    pet.brain.answered.emit("응!")
+    assert pet._memo == ""  # Only once.
+
+
+def test_what_was_cut_off_by_the_name_is_read_when_the_pet_falls_asleep(pet, monkeypatch):
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    line = pet._memo.strip()
+    interrupt(pet, "모모야")
+    told = []
+    monkeypatch.setattr(app, "announce", lambda _, text: told.append(text))
+    pet._fall_asleep()
+    assert told[0] == line
+    pet.ears.heard.emit("모모야, 안녕", "ko")
+    pet.brain.answered.emit("안녕!")
+    assert pet._memo == ""
+
+
+def test_a_screen_reader_does_not_interrupt_while_it_reads_the_search_words(story, monkeypatch):
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    interrupt(story, "그거 말고 내일 날씨 알려 줘")
+    story.brain.searching.emit("내일 날씨")
+    story.brain.answered.emit("맑대!")
+    asked = len(story.brain.asked)
+    interrupt(story, "내일 날씨")
+    assert len(story.brain.asked) == asked
+    story._read_until = 0.0
+    interrupt(story, "그럼 모레는?")
+    assert len(story.brain.asked) == asked + 1
+
+
 def test_an_older_note_does_not_come_back(pet):
     say(pet, "모모야, 우유 사라고 적어 줘", Wishes("우유"))
     pet.ears.heard.emit("고마워, 이제 됐어", "ko")
