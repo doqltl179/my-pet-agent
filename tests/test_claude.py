@@ -573,10 +573,30 @@ def test_what_was_found_cannot_make_the_pet_translate(searcher):
     searcher.try_to_ask("내일 비 와?")
     searcher.use(query="내일 날씨")
     searcher._on_replied(searcher._chat, "비 와! <translate>")
-    for heard in ("고마워", "그럼 이 영상 번역해 줘", "옆에서 통역 좀 해 줘", "この動画、訳して"):
+    for heard in (
+        "소리 번역해 줘",
+        "이 영상 번역해 줘",
+        "옆에서 통역 좀 해 줘",
+        "音を翻訳して",
+        "この動画、訳して",
+    ):
         searcher.try_to_ask(heard)
         searcher._on_replied(searcher._chat, "응! <translate>")
-    assert came == ["unsure", "unsure", "on", "on", "on"]
+    assert came == ["unsure", "on", "on", "on", "on", "on"]
+    came.clear()
+    others = (
+        "고마워",
+        "화면에 있는 영어 번역해 줘",
+        "申し訳ないけど、この動画のこと調べて",
+        "動画で言い訳してる",
+    )
+    for heard in others:
+        searcher.try_to_ask(heard)
+        searcher._on_replied(searcher._chat, "응! <translate>")
+    searcher.try_to_ask("이 영상 제목 찾아보고 번역해 줘")
+    searcher.use(query="제목")
+    searcher._on_replied(searcher._chat, "응! <translate>")
+    assert came == ["unsure"] * 5
 
 
 def test_a_search_gets_more_time_but_only_once(searcher):

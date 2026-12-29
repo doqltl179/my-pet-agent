@@ -42,7 +42,11 @@ LOOK = re.compile(
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
 TRANSLATE = re.compile("<[ /]*translate[ /]*>", re.IGNORECASE)
-ABOUT_TRANSLATING = re.compile("번역|통역|옮겨|訳")
+ABOUT_TRANSLATING = re.compile("번역|통역|翻訳|通訳|(?<![いし])訳[しすせ]")  # Not "申し訳" or "言い訳".
+ABOUT_SOUND = re.compile(
+    "소리|영상|방송|통화|회의|강의|실시간|통역|유튜브|드라마|영화|애니"
+    "|音|声|動画|放送|配信|通話|会議|講義|同時|通訳|ドラマ|映画|アニメ"
+)
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -429,7 +433,8 @@ class Brain(QObject):
 
     def _translate_wish(self, heard: str) -> str:
         """It sends out what others say, so a web page or the screen must not start it."""
-        return "unsure" if self._read_others and not ABOUT_TRANSLATING.search(heard) else "on"
+        asked = ABOUT_TRANSLATING.search(heard) and ABOUT_SOUND.search(heard)
+        return "unsure" if self._lookups or (self._read_others and not asked) else "on"
 
     def _on_broke(self, chat, reason: str) -> None:
         if chat is not self._chat:
