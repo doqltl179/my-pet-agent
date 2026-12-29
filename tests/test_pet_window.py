@@ -3,6 +3,9 @@ import subprocess
 import sys
 
 import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from my_pet_agent import pet_window
 from my_pet_agent.pet_window import Bubble, PetWindow
@@ -78,3 +81,30 @@ def test_a_bar_moves_while_nobody_knows_how_long_it_takes(monkeypatch):
     assert bubble._clock.isActive()
     bubble.say("준비됐어!")
     assert not bubble._clock.isActive()
+
+
+def test_a_click_is_not_a_drag():
+    pet, clicks = PetWindow("모모"), []
+    pet.clicked.connect(lambda: clicks.append(pet.pos()))
+    pet.move(300, 400)
+    pet.show()
+    left, middle = Qt.MouseButton.LeftButton, QPoint(60, 60)
+    QTest.mouseClick(pet, left, pos=middle)
+    assert len(clicks) == 1
+    QTest.mouseClick(pet, Qt.MouseButton.RightButton, pos=middle)
+    far = QPoint(QApplication.startDragDistance() + 5, 0)
+    drag(pet, middle, far)
+    assert len(clicks) == 1
+    assert pet.pos() == QPoint(300, 400) + far
+    drag(pet, middle, far, -far)  # Also when it ends where it began.
+    assert len(clicks) == 1
+    drag(pet, middle, QPoint(1, 0))  # Few hands are perfectly still.
+    assert len(clicks) == 2
+    pet.close()
+
+
+def drag(pet, start, *steps):
+    QTest.mousePress(pet, Qt.MouseButton.LeftButton, pos=start)
+    for step in steps:  # The window moves along, so the mouse is always at the same place in it.
+        QTest.mouseMove(pet, start + step)
+    QTest.mouseRelease(pet, Qt.MouseButton.LeftButton, pos=start)

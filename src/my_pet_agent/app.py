@@ -20,7 +20,7 @@ from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, scr
 from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
 from my_pet_agent.reminders_window import LOST, RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
-from my_pet_agent.voice import speak
+from my_pet_agent.voice import HUSH, speak
 from my_pet_agent.watcher import FREE, Moment, Watcher
 from my_pet_agent.worker import Worker
 
@@ -225,6 +225,8 @@ class Pet(QObject):
         self._listening = self.menu.addAction("듣기", self._toggle_listening)
         self._listening.setCheckable(True)
         self._listening.setChecked(True)
+        self._stop_saying = self.menu.addAction("그만 말하기", self._stop_talking)
+        self._stop_saying.setEnabled(False)
         self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
         self._stop_looking.setEnabled(False)
         self.menu.addAction("메모 보기", self._show_memos)
@@ -237,6 +239,7 @@ class Pet(QObject):
         self.menu.addSeparator()
         self.menu.addAction("종료", QApplication.quit)
         self.window.menu_wanted.connect(lambda at: self.menu.popup(at))
+        self.window.clicked.connect(self._stop_talking)
         self.tray = QSystemTrayIcon(self._icon())
         self._show_signs()
         self.tray.setContextMenu(self.menu)
@@ -380,6 +383,7 @@ class Pet(QObject):
 
     def _set_state(self, state: str) -> None:
         self.state = state
+        self._stop_saying.setEnabled(state == "talking")
         self._searching = False
         self._refresh()
 
@@ -684,6 +688,15 @@ class Pet(QObject):
         self._unsaid += 1
         self.voice.send(text)
 
+    def _stop_talking(self) -> None:
+        """The user has heard enough. Then it goes on as if the pet had said all of it."""
+        if self.state != "talking":
+            return
+        self._answer = self._memo = ""
+        self.bubble.hide()
+        if self._unsaid:
+            self.voice.send(HUSH)
+
     def _show_only(self) -> None:
         self.window.set_mouth(0)
         shown = self._answer + self._memo
@@ -712,6 +725,7 @@ class Pet(QObject):
             self.window.set_mouth(value)
         elif name == "finished":
             self._unsaid -= 1
+            self.window.set_mouth(0)  # It may have been stopped in the middle of a word.
             if self.state != "talking" or self._unsaid:  # "찾아볼게!" ended, and the answer comes next.
                 return
             shown = self._answer + self._memo

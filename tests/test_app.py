@@ -835,6 +835,92 @@ def test_an_answer_waits_for_the_words_before_it(pet):
     assert pet._listen_again.isActive()
 
 
+def click(pet):
+    pet.window.clicked.emit()
+
+
+def choose(pet):
+    pet._stop_saying.trigger()
+
+
+@pytest.mark.parametrize("stop", [click, choose])
+def test_the_user_can_stop_an_answer_and_say_it_again(pet, stop):
+    pet.ears.heard.emit("모모야, 옛날이야기 해 줘", "ko")
+    pet.brain.answered.emit("옛날 옛적에…")
+    pet.voice.event.emit("started", None)
+    pet.voice.event.emit("level", 0.5)
+    stop(pet)
+    assert pet.voice.said == ["옛날 옛적에…", app.HUSH]
+    assert not pet.bubble.isVisible()
+    assert pet.ears.covered  # The last sound is still in the room.
+    pet.voice.event.emit("finished", None)
+    assert pet.window._mouth == 0
+    assert not pet.bubble.isVisible()
+    finish(pet._listen_again)
+    pet.ears.heard.emit("아니, 무서운 이야기로", "ko")  # Without the name.
+    assert pet.brain.asked[-1] == "아니, 무서운 이야기로"
+    pet.brain.answered.emit("어느 깊은 밤에…")
+    pet.voice.event.emit("started", None)
+    assert pet.bubble.isVisible() and pet.bubble.text == "어느 깊은 밤에…"
+
+
+def test_an_answer_can_be_stopped_before_its_first_sound(pet):
+    pet.ears.heard.emit("모모야, 이거 찾아봐 줘", "ko")
+    pet.brain.searching.emit("날씨")
+    pet.brain.answered.emit("내일은 맑대!")
+    click(pet)
+    assert pet.voice.said == [app.SEARCH["ko"], "내일은 맑대!", app.HUSH]
+    pet.voice.event.emit("finished", None)
+    assert not pet._listen_again.isActive()
+    pet.voice.event.emit("started", None)  # The voice said so just before it was stopped.
+    assert not pet.bubble.isVisible()
+    pet.voice.event.emit("finished", None)
+    assert not pet.bubble.isVisible()
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
+def test_stopping_shows_nothing_when_the_voice_breaks_then(pet):
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    pet.brain.answered.emit("너 기다렸지!")
+    click(pet)
+    pet.voice.event.emit("failed", "그래픽 메모리가 부족합니다.")
+    assert not pet.bubble.isVisible()
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
+def test_a_click_means_nothing_while_the_pet_says_nothing(pet):
+    shown = pet.bubble.text
+    click(pet)
+    assert pet.state == "idle" and pet.bubble.isVisible() and pet.bubble.text == shown
+    assert not pet._stop_saying.isEnabled()
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    click(pet)
+    assert pet.state == "thinking" and pet.bubble.isVisible()
+    assert not pet._stop_saying.isEnabled()
+    pet.brain.answered.emit("너 기다렸지!")
+    assert pet._stop_saying.isEnabled()
+    pet.voice.event.emit("started", None)
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    click(pet)
+    assert pet.state == "open" and pet.bubble.isVisible()  # The answer can still be read.
+    assert not pet._stop_saying.isEnabled()
+    assert pet.voice.said == ["너 기다렸지!"]
+
+
+def test_without_a_voice_stopping_only_hides_the_answer(pet):
+    pet.voice.event.emit("failed", "")
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    pet.brain.answered.emit("너 기다렸지!")
+    click(pet)
+    assert not pet.bubble.isVisible()
+    assert pet.voice.said == []
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
 def test_a_search_without_a_voice_is_only_shown(pet, monkeypatch):
     said = []
     monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text))
@@ -1791,6 +1877,16 @@ def test_after_a_reminder_only_the_name_wakes_the_pet(pet, words, moment):
     pet.voice.event.emit("finished", None)
     finish(pet._listen_again)
     assert pet.state == "open"  # As after any answer.
+
+
+def test_a_stopped_reminder_to_rest_still_needs_the_name(pet, words):
+    pet.watcher.moment.emit(LONG_GAME)
+    pet.brain.answered.emit("오래 했네. 잠깐 쉬자!")
+    pet.voice.event.emit("started", None)
+    click(pet)
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.state == "idle"  # The game goes on.
 
 
 def test_the_user_comes_before_the_first_words(pet, words):

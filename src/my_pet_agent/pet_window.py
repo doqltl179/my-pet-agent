@@ -109,6 +109,7 @@ class DesktopWindow(QWidget):
 
 class PetWindow(DesktopWindow):
     moved = Signal()
+    clicked = Signal()  # Not when it was dragged somewhere else.
     menu_wanted = Signal(QPoint)
 
     def __init__(self, name: str) -> None:
@@ -120,7 +121,7 @@ class PetWindow(DesktopWindow):
         self._mouth = 0.0
         self._watching = self._recording = False
         self._motion = Motion()
-        self._grabbed_at = None
+        self._grabbed_at = self._pressed_at = None
         self._blink_at = time.monotonic() + 3
         self._clock = QTimer(self, interval=CALM_MS)
         self._clock.timeout.connect(self._tick)
@@ -171,15 +172,26 @@ class PetWindow(DesktopWindow):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._grabbed_at = event.globalPosition().toPoint() - self.pos()
+            self._pressed_at = event.globalPosition().toPoint()
+            self._grabbed_at = self._pressed_at - self.pos()
 
     def mouseMoveEvent(self, event) -> None:
         if self._grabbed_at is not None:
-            self.move(event.globalPosition().toPoint() - self._grabbed_at)
+            at = event.globalPosition().toPoint()
+            if (
+                self._pressed_at
+                and (at - self._pressed_at).manhattanLength() >= QApplication.startDragDistance()
+            ):
+                self._pressed_at = None
+            self.move(at - self._grabbed_at)
             self.moved.emit()
 
     def mouseReleaseEvent(self, event) -> None:
-        self._grabbed_at = None
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._pressed_at:
+            self.clicked.emit()
+        self._grabbed_at = self._pressed_at = None
 
     def contextMenuEvent(self, event) -> None:
         self.menu_wanted.emit(event.globalPos())
@@ -432,11 +444,14 @@ class Bubble(DesktopWindow):
         done: float | None = None,
         busy: bool = False,
     ) -> None:
-        """Show text until the next one, or for some seconds.
+        """Show text until the next one, or for some seconds. No text hides the bubble.
 
         `done` (0 to 1) adds a progress bar, and `busy` one that only tells that something goes on.
         `aloud` means a screen reader need not say it, for example because the pet does.
         """
+        if not text:
+            self.hide()
+            return
         self._text = text
         self._words = breakable(text)
         # Each of these fonts lacks letters of the other language.
