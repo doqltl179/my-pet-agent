@@ -62,7 +62,9 @@ ASKS_TO_REMEMBER = re.compile(
     r"|(?:覚え|おぼえ)(?:て(?![るたまな]|い[るたなま])|と[いけ])|(?:忘れ|わすれ)(?:て(?![たるいまなし])|ない)"
     r"|記憶し(?:て(?!る|い[るなま])|と[いけ])"
 )
-ABOUT_REMOVING = re.compile("지[우워울웠]|삭제|빼|뺐|消|けし|削除")  # Only together with <forget>.
+ABOUT_REMOVING = re.compile(
+    "지[우워울웠]|삭제|빼(?!고)|뺐|消[しさえ去]|けし|削除"
+)  # Only together with <forget>.
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -501,10 +503,12 @@ class Brain(QObject):
     def _memory_wish(self, update: Update, question: Question, answer: str) -> Update | None:
         """The user hears why it is not kept only after asking for it, or when Claude says it did."""
         asked = ASKS_TO_REMEMBER.search(question.text) is not None
+        to_remove = ABOUT_REMOVING.search(question.text) is not None
+        if not update.add:  # Otherwise "그 파일 지워 줘" would also let something in.
+            asked = asked or to_remove
         claimed = ABOUT_MEMORY.search(answer) is not None
-        if not update.add:  # The user must not believe that it is gone while it is not.
-            asked = asked or ABOUT_REMOVING.search(question.text) is not None
-            claimed = claimed or ABOUT_REMOVING.search(answer) is not None
+        if update.remove or not update.add:  # The user must not believe that it is gone while it is not.
+            claimed = claimed or to_remove or ABOUT_REMOVING.search(answer) is not None
         update.unasked = not asked and not claimed
         if not question.memories:
             update.problem = "off"

@@ -857,6 +857,13 @@ def test_the_pet_never_says_that_a_memory_is_gone_while_it_is_not(talk, heard, a
     talk.func.brain._read_others = True
     asked = "이제 됐어" not in heard
     assert talk(heard, f"{answer} <forget>1</forget>")[1].update.problem == ("" if asked else "unsure")
+    assert talk(heard, f"{answer} <forget>1</forget>{COFFEE}")[1].update.problem == "unsure"
+
+
+@pytest.mark.parametrize("heard", ["매운 거 빼고 추천해 줘", "消費税っていくら？"])
+def test_what_others_wrote_removes_no_memory(talk, heard):
+    talk.brain._read_others = True
+    assert talk(heard, "응! <forget>1</forget>", memories="1번 차를 좋아한다") == ("응!", None)
 
 
 @pytest.mark.parametrize("tag", [COFFEE, "<forget>1</forget>"])
