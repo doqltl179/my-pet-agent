@@ -2,7 +2,7 @@
 
 import io
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 from my_pet_agent import app, claude_code, pet_window, settings
 from my_pet_agent.brain import Wishes
 from my_pet_agent.call import is_call
+from my_pet_agent.memories import Memory, Update
 from my_pet_agent.reminders import Plan, Reminder, describe
 from my_pet_agent.watcher import FREE, Moment
 
@@ -59,6 +60,8 @@ class FakeBrain(QObject):
         self.new_topics = []
         self.may_look = []
         self.reminders = []
+        self.memories = []
+        self.remembers = None
         self.first = []
         self.recording = []
         self.shown = []
@@ -67,6 +70,9 @@ class FakeBrain(QObject):
 
     def rename(self, names):
         self.names = names
+
+    def remember(self, on):
+        self.remembers = on
 
     def start(self):
         self.started += 1
@@ -82,6 +88,7 @@ class FakeBrain(QObject):
         self.new_topics.append(question.new_topic)
         self.may_look.append(question.may_look)
         self.reminders.append((question.reminders, question.reminded))
+        self.memories.append(question.memories)
         self.first.append(question.first)
         self.recording.append(question.recording)
         self.monitors.append(question.monitors)
@@ -1407,7 +1414,7 @@ def test_a_long_list_of_reminders_is_cut_short(pet):
     pet.ears.heard.emit("모모, 알려 줘", "ko")
     pet.brain.wished.emit("응!", Wishes(plan=plan))
     lines = pet._memo.strip().splitlines()
-    assert (len(lines), lines[-1]) == (app.REMINDER_LINES + 1, "… 그 밖에 2개")
+    assert (len(lines), lines[-1]) == (app.LIST_LINES + 1, "… 그 밖에 2개")
 
 
 def test_the_pet_speaks_up_when_it_is_time(pet, notes):
@@ -1634,7 +1641,7 @@ def test_windows_tells_that_the_reminders_are_lost_even_without_a_greeting(new_p
     assert shown == []
     new_pet.reminders.lost = True
     new_pet.start()
-    assert shown == [("모모: 알림", app.LOST)]
+    assert shown == [("모모: 알림", app.RemindersWindow.LOST)]
 
 
 def test_the_menu_shows_the_reminders(pet):
@@ -1642,6 +1649,151 @@ def test_the_menu_shows_the_reminders(pet):
     action.trigger()
     assert pet.reminder_list.isVisible()
     pet.reminder_list.close()
+
+
+def learn(*texts, remove=(), problem=""):
+    return Wishes(update=Update([Memory(text, date.today()) for text in texts], set(remove), problem))
+
+
+def test_nothing_is_remembered_until_the_user_agrees(pet, monkeypatch):
+    asked = []
+    monkeypatch.setattr(app, "sure", lambda *about: asked.append(about))
+    pet._remembering.trigger()
+    assert asked == [("기억하기", app.MAY_REMEMBER, app.ABOUT_REMEMBERING, "기억 시작")]
+    assert not (settings.is_on("remember") or pet._remembering.isChecked())
+    pet.memories.apply(learn("차를 좋아한다").update)  # From before it was turned off.
+    off = app.MEMORY_PROBLEMS["off"]["ko"]
+    assert say(pet, "모모, 나 커피 끊었어. 기억해 줘", learn("커피를 끊었다")) == (off, "")
+    assert pet.brain.memories == [""]
+    assert pet.brain.remembers is False
+    assert len(pet.memories.all()) == 1
+
+
+def test_nothing_is_remembered_while_the_user_still_reads_what_it_means(pet, monkeypatch):
+    pet.memories.apply(learn("차를 좋아한다").update)
+
+    def talk_and_cancel(*_):
+        pet.ears.heard.emit("모모, 나 커피 끊었어", "ko")
+        pet.brain.wished.emit("대단해!", learn("커피를 끊었다"))
+        return False
+
+    monkeypatch.setattr(app, "sure", talk_and_cancel)
+    pet._remembering.trigger()
+    assert pet.brain.memories == [""]
+    assert [memory.text for memory in pet.memories.all()] == ["차를 좋아한다"]
+
+
+def test_what_is_over_is_deleted_even_while_remembering_is_off(pet):
+    over = Memory("시험을 본다", date.today(), date.today() - timedelta(days=15))
+    pet.memories.apply(Update([over]))
+    assert pet._tidy.isActive()
+    pet._tidy.timeout.emit()
+    assert pet.memories._all == []
+
+
+def test_the_pet_remembers_and_shows_what(pet):
+    conversations = pet.brain.started
+    pet._remembering.trigger()
+    assert settings.is_on("remember")
+    assert pet.bubble.text == app.REMEMBERING
+    assert (pet.brain.remembers, pet.brain.started) == (True, conversations + 1)  # Only a new one learns.
+    said = say(pet, "모모, 나 요즘 수채화 배워", learn("수채화를 배운다"))
+    assert said == ("응!", "기억: 수채화를 배운다")
+    changed = learn("수채화를 그만뒀다", remove=[1])
+    said = say(pet, "水彩画やめたんだ", changed, "ja")
+    assert said == ("응!", "覚えたこと: 수채화를 그만뒀다\n\n忘れたこと: 수채화를 배운다")
+    assert say(pet, "그거 잊어 줘", learn(remove=[2])) == ("응!", "잊은 기억: 수채화를 그만뒀다")
+    assert pet.brain.memories == ["없음", "1번 수채화를 배운다", "2번 수채화를 그만뒀다"]
+
+
+def test_remembering_ends_at_once(pet, monkeypatch):
+    pet._remembering.trigger()
+    say(pet, "모모, 나 요즘 수채화 배워", learn("수채화를 배운다"))
+    conversations = pet.brain.started
+    pet.ears.heard.emit("아, 나 커피도 끊었어", "ko")
+    pet._remembering.trigger()
+    pet.brain.wished.emit("대단해!", learn("커피를 끊었다"))  # It was on its way already.
+    assert pet.voice.said[-1] == app.MEMORY_PROBLEMS["off"]["ko"]
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    assert pet.brain.started == conversations + 1  # The next conversation knows nothing about the user.
+    assert pet.brain.remembers is False
+    assert not settings.is_on("remember")
+    assert len(pet.memories.all()) == 1  # Only the user removes them.
+
+
+@pytest.mark.parametrize("problem", ["private", "looked_up", "unsure", "unknown", "unsaved"])
+def test_the_pet_never_claims_a_memory_it_did_not_keep(pet, problem, monkeypatch):
+    pet._remembering.trigger()
+    wish = learn("커피를 끊었다", problem=problem)
+    if problem == "unknown":
+        wish = learn(remove=[9])
+    if problem == "unsaved":
+        wish = learn("커피를 끊었다")
+        monkeypatch.setattr(pet.memories, "_save", lambda _: (_ for _ in ()).throw(OSError(28, "꽉 참")))
+    shown = "저장 안 된 이유: 꽉 참" if problem == "unsaved" else ""
+    assert say(pet, "모모, 기억해 줘", wish) == (app.MEMORY_PROBLEMS[problem]["ko"], shown)
+    assert pet.memories.all() == []
+    wish.update.unasked = True  # Then the answer is more important.
+    assert say(pet, "모모, 나 커피 끊었어", wish) == ("응!", shown)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_pet_admits_that_it_could_not_switch_remembering(pet, monkeypatch, on):
+    if not on:
+        pet._remembering.trigger()
+    monkeypatch.setattr(app.settings, "turn", lambda *_: (_ for _ in ()).throw(OSError(13, "읽기 전용")))
+    pet._remembering.trigger()
+    assert not pet._remembering.isChecked()
+    assert pet.brain.remembers is False
+    assert pet.bubble.text == f"{app.NOT_TURNED_ON if on else app.NOT_TURNED_OFF} 읽기 전용"
+
+
+def test_only_one_question_about_remembering_is_open(pet, monkeypatch):
+    asked = []
+
+    def sure(*_):
+        asked.append(1)
+        pet._remembering.trigger()  # The menu can still be opened.
+        return True
+
+    monkeypatch.setattr(app, "sure", sure)
+    pet._remembering.trigger()
+    assert asked == [1]
+    assert pet._remembering.isEnabled()
+    assert pet._remembering.isChecked() and settings.is_on("remember")
+
+
+def test_the_pet_still_remembers_after_a_restart(pet):
+    pet._remembering.trigger()
+    pet.memories.apply(learn("수채화를 배운다").update)
+    again = app.Pet()
+    assert again._remembering.isChecked()
+    assert again.brain.remembers is True
+    assert again.memories.all() == pet.memories.all()
+    again.close()
+
+
+def test_what_the_pet_says_first_knows_nothing_about_the_user(pet):
+    pet._remembering.trigger()
+    pet.watcher.moment.emit(CAME_BACK)
+    assert pet.brain.memories == [""]
+
+
+def test_windows_tells_that_the_memories_are_lost(new_pet, monkeypatch):
+    shown = []
+    monkeypatch.setattr(new_pet.tray, "showMessage", lambda *note: shown.append(note))
+    new_pet.memories.lost = True
+    new_pet.start()
+    assert shown == [("모모: 기억", app.MemoriesWindow.LOST)]
+
+
+def test_the_menu_shows_the_memories(pet):
+    (memory,) = [action.menu() for action in pet.menu.actions() if action.text() == "기억"]
+    (action,) = [action for action in memory.actions() if action.text() == "기억 보기"]
+    action.trigger()
+    assert pet.memory_list.isVisible()
+    pet.memory_list.close()
 
 
 LONG_GAME = Moment("game", "사용자가 3시간 동안 쉬지 않고 하는 중인 것: 게임(Game)")
