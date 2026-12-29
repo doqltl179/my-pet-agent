@@ -359,10 +359,16 @@ class Pet(QObject):
 
     def _on_ears_failed(self, reason: str) -> None:
         self._listening.setChecked(False)
+        problem = f"{reason} 확인한 뒤 나를 껐다가 다시 켜 줘."
+        if self.live.on:  # That hears the PC and not the microphone, so it goes on.
+            self.ears.stop()
+            self._refresh()
+            self.tray.showMessage(self._names["ko"], f"{problem} 번역은 계속할게. {HOW_TO_STOP['ko'][False]}")
+            return
         if self.state == "open":
             self._rest("마이크나 음성 인식에 문제가 생김")
         self._stop_listening()
-        self.bubble.say(f"{reason} 확인한 뒤 나를 껐다가 다시 켜 줘.")
+        self.bubble.say(problem)
 
     def _start_voice(self) -> None:
         self._stop_voice()
@@ -638,6 +644,9 @@ class Pet(QObject):
 
     def _tell_next(self) -> None:
         """What is in the bubble was said or can have been read, so the next part may take its place."""
+        self._look_for_reminders()
+        if self.state != "translating":
+            return
         if not (self._explains and self._hears_the_pc):
             self.live.said()
             return
@@ -792,6 +801,8 @@ class Pet(QObject):
             return
         if self.state == "open" and (self._hearing or self._greet.isActive()):
             return
+        if self.state == "translating" and self._unsaid:  # The user can stop it until this part ends.
+            return
         speaks = self._voice_ready or self._voice_problem or not self.voice.running
         hears = self._ears_ready or not self._listening.isChecked()  # The user may want to answer.
         if not (speaks and hears) and time.monotonic() - self._due_since < REMINDER_WAIT_SECONDS:
@@ -864,6 +875,7 @@ class Pet(QObject):
             if self.state == "translating" and not self._unsaid:
                 self.bubble.say(self._answer, ANSWER_SECONDS, aloud=True)
                 self._tell_next()
+                return
             if self.state != "talking" or self._unsaid:  # "찾아볼게!" ended, and the answer comes next.
                 return
             shown = self._answer + self._memo

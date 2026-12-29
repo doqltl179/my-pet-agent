@@ -3,7 +3,7 @@
 import pytest
 from PySide6.QtCore import QObject, Signal
 
-from my_pet_agent.live import LATE_LETTERS, LiveTranslation
+from my_pet_agent.live import LiveTranslation
 
 
 class FakeEars(QObject):
@@ -89,10 +89,13 @@ def test_only_other_languages_are_translated(live):
     assert asked(live) == ["안녕하세요."]
 
 
-def test_it_says_when_it_has_fallen_behind(live):
-    live.ears.heard.emit("a" * LATE_LETTERS, "en")
-    live.ears.heard.emit("b" * LATE_LETTERS, "en")
-    live.ears.heard.emit("c", "en")
+@pytest.mark.parametrize(
+    ("letter", "language", "many"), [("b", "en", 300), ("あ", "ja", 150), ("好", "zh", 150)]
+)
+def test_it_says_when_it_has_fallen_behind(live, letter, language, many):
+    live.ears.heard.emit(letter * many, language)
+    live.ears.heard.emit(letter * many, language)
+    live.ears.heard.emit(letter, language)
     live.translator.translated.emit("가")
     assert [late for _, late in live.translator.asked] == [False, True]
 

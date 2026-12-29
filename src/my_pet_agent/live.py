@@ -4,12 +4,15 @@ This only connects the three. Listening, translating and speaking know nothing a
 so each of them can be used for something else, too.
 """
 
+import re
+
 from PySide6.QtCore import QObject, Signal
 
 from my_pet_agent.ears import Ears
 from my_pet_agent.translator import Translator
 
-LATE_LETTERS = 300  # About 20 seconds of speech. With more than this to tell, it has fallen behind.
+LATE_LETTERS = 300  # About 20 seconds of English. With more than this to tell, it has fallen behind.
+LONG_LETTERS = "[ぁ-ヿ一-鿿가-힣]"  # Saying one of these takes about as long as two English letters.
 
 
 class LiveTranslation(QObject):
@@ -67,7 +70,8 @@ class LiveTranslation(QObject):
         text = " ".join(self._heard[self._told :])
         self._told = len(self._heard)
         self._translating = True
-        self._translator.translate(text, late=len(text) > LATE_LETTERS)
+        letters = len(text) + len(re.findall(LONG_LETTERS, text))
+        self._translator.translate(text, late=letters > LATE_LETTERS)
 
     def _on_ready(self) -> None:
         if self.on:

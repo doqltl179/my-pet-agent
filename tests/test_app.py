@@ -2422,6 +2422,48 @@ def test_a_translation_does_not_talk_over_a_reminder(pet, live, notes, voice):
     assert (pet.voice.said[-1] if voice else pet.bubble.text) == "둘."
 
 
+def test_a_reminder_waits_until_a_part_was_said(pet, live, notes):
+    """While the pet says a reminder it does not hear "stop", so none may begin in the middle of a part."""
+    live.plays("One.")
+    live.becomes("하나.")
+    live.voice("started")
+    live.plays("Two.")
+    live.becomes("둘.")
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    assert pet.state == "translating" and not pet.ears.covered and pet.voice.said == ["하나."]
+    live.voice("finished")  # It comes before the next part, or a video without pauses would keep it back.
+    assert pet.state == "talking" and pet.voice.said == ["하나.", "약 먹자!"]
+    live.voice("started", "finished")
+    assert "약 먹자!" in pet.bubble.text
+    finish(pet._listen_again)
+    finish(pet._translation_read)
+    assert pet.voice.said == ["하나.", "약 먹자!", "둘."]
+
+
+def test_a_part_can_be_stopped_when_a_reminder_is_due(pet, live, notes):
+    live.plays("One.")
+    live.becomes("하나.")
+    live.voice("started")
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    pet.ears.heard.emit("멈춰", "ko")
+    assert not live.on and pet.voice.said == ["하나.", app.HUSH]
+
+
+def test_translating_goes_on_without_the_microphone(pet, live, monkeypatch):
+    told = []
+    monkeypatch.setattr(pet.tray, "showMessage", lambda _, text: told.append(text))
+    pet.ears.failed.emit("마이크 소리가 끊겼습니다.")
+    assert live.on and pet.state == "translating" and not pet._listening.isChecked()
+    assert "마이크 소리가 끊겼습니다." in told[0] and told[0].endswith(app.HOW_TO_STOP["ko"][False])
+    live.plays("One.")
+    live.becomes("하나.")
+    assert pet.voice.said == ["하나."]
+    pet._on_clicked()
+    assert not live.on
+
+
 def test_the_pet_does_not_speak_first_while_it_translates(pet, live):
     asked = len(pet.brain.asked)
     pet._forget.stop()
