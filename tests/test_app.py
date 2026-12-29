@@ -2728,6 +2728,27 @@ def test_a_broken_voice_does_not_keep_the_pet_from_telling_how_to_stop(pet):
     assert "글로만 답할게" in pet.bubble.text and app.HOW_TO_STOP["ko"][True] in pet.bubble.text
 
 
+def test_two_problems_at_once_are_both_told(pet, live):
+    live.plays("One.")
+    live.becomes("하나.")
+    live.voice("failed")
+    pet.ears.failed.emit("마이크 소리가 끊겼습니다.")
+    finish(pet._translation_read)
+    assert "글로만 답할게" in pet.bubble.text and "마이크 소리가 끊겼습니다." in pet.bubble.text
+
+
+@pytest.mark.parametrize("voice", [True, False])
+def test_starting_again_does_not_show_the_old_text_again(pet, voice):
+    pet._voice_ready = voice
+    live = Translating(pet)
+    for _ in range(3):
+        pet._translating.trigger()
+        live.pc.ready.emit()
+        assert pet.bubble.text.count(app.HOW_TO_STOP["ko"][True]) == 1
+        pet._on_clicked()
+        assert not live.on
+
+
 def test_the_pet_does_not_speak_first_while_it_translates(pet, live):
     asked = len(pet.brain.asked)
     pet._forget.stop()

@@ -725,7 +725,7 @@ class Pet(QObject):
         return self._unsaid > 0 or self._translation_read.isActive()
 
     def _tell_in_between(self, news: str) -> None:
-        self._news = news
+        self._news = f"{self._news}\n\n{news}" if self._news else news
         if self.state == "translating" and not self._is_telling():
             self._tell_next()
 
@@ -796,6 +796,7 @@ class Pet(QObject):
         self._loading.pop("pc", None)
         if self.state == "translating":
             self.bubble.hide()
+            self._shown_until = 0.0
             if self._unsaid:
                 self.voice.send(HUSH)
         self._show_signs()
