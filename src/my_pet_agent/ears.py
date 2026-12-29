@@ -1,27 +1,76 @@
-"""Microphone to text, entirely on this PC. Audio is never saved, and text is only handed to the app."""
+"""Sound to text, entirely on this PC. Audio is never saved, and text is only handed to the app.
 
+`Ears` listens to the microphone and `PcEars` to what the PC plays. Both give sentences in the same way and
+know nothing about what happens to them.
+"""
+
+import contextlib
 import queue
 import re
 import threading
 import traceback
+from collections.abc import Callable
 
 import numpy as np
 import sherpa_onnx
 import sounddevice
 from PySide6.QtCore import QObject, Signal
 
-from my_pet_agent import models
+from my_pet_agent import models, pc_sound
 from my_pet_agent.call import is_only_name, spoken_language
 from my_pet_agent.settings import HOME
 
 RATE = 16000
 BLOCK = 512
 PAUSE_SECONDS = 0.6  # Silence that ends a sentence.
+# A speaker in a video does not wait for anybody, so what the PC plays is cut sooner. Speech that goes on for
+# longer than this is cut at the next short pause.
+PC_PAUSE_SECONDS, PC_LONGEST_SECONDS = 0.4, 7
 # The detector cuts quiet edges off, so the recognizer also gets a little of the sound around the sentence.
 BEFORE, AFTER = int(0.3 * RATE), int(0.5 * RATE)
 HISTORY = 25 * RATE
 NAME_BOOST = 3.0  # Measured on synthetic callers: the name was heard 48 of 50 times instead of 31.
 SILENT_MICROPHONE_SECONDS = 5
+
+
+class Sentences:
+    """Cuts sound into sentences, still as sound."""
+
+    def __init__(self, pause: float = PAUSE_SECONDS, longest: float = 20) -> None:
+        config = sherpa_onnx.VadModelConfig()
+        config.silero_vad.model = str(models.fetch_speech_detector())
+        config.silero_vad.min_silence_duration = pause
+        config.silero_vad.min_speech_duration = 0.1
+        config.silero_vad.max_speech_duration = longest
+        config.silero_vad.window_size = BLOCK
+        config.sample_rate = RATE
+        self._detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=60)
+        self.forget()
+
+    def feed(self, block: np.ndarray) -> list[np.ndarray]:
+        """Return the sentences that just ended."""
+        self._detector.accept_waveform(block)
+        self._recent = np.concatenate([self._recent, block])[-HISTORY:]
+        self._fed += len(block)
+        forgotten = self._fed - len(self._recent)
+        ended = []
+        while not self._detector.empty():
+            sentence = self._detector.front
+            start, end = sentence.start, sentence.start + len(sentence.samples)
+            self._detector.pop()
+            # After a short pause, the time before a sentence still holds the words that were read already.
+            begin = max(start - BEFORE, self._read_to, forgotten)
+            ended.append(self._recent[begin - forgotten : end + AFTER - forgotten])
+            self._read_to = end
+        return ended
+
+    def someone_is_speaking(self) -> bool:
+        return self._detector.is_speech_detected()
+
+    def forget(self) -> None:
+        self._detector.reset()
+        self._recent = np.zeros(0, dtype=np.float32)
+        self._fed = self._read_to = 0
 
 
 class Listener:
@@ -30,30 +79,7 @@ class Listener:
     def __init__(self, name: str, language: str, progress: models.Progress) -> None:
         self._korean = None if language == "ja" else _korean(name, progress)
         self._japanese = None if language == "ko" else _japanese(language, progress)
-        config = sherpa_onnx.VadModelConfig()
-        config.silero_vad.model = str(models.fetch_speech_detector())
-        config.silero_vad.min_silence_duration = PAUSE_SECONDS
-        config.silero_vad.min_speech_duration = 0.1
-        config.silero_vad.window_size = BLOCK
-        config.sample_rate = RATE
-        self._detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=60)
-        self.forget()
-
-    def feed(self, block: np.ndarray, so_far: str) -> list[tuple[str, str]]:
-        """Return the sentences that just ended, each with its language."""
-        self._detector.accept_waveform(block)
-        self._recent = np.concatenate([self._recent, block])[-HISTORY:]
-        self._fed += len(block)
-        heard = []
-        while not self._detector.empty():
-            sentence = self._detector.front
-            start = sentence.start - (self._fed - len(self._recent))
-            end = start + len(sentence.samples) + AFTER
-            self._detector.pop()
-            text, language = self.read(self._recent[max(0, start - BEFORE) : end], so_far)
-            if text:
-                heard.append((text, language))
-        return heard
+        self.sentences = Sentences()
 
     def read(self, sound: np.ndarray, so_far: str) -> tuple[str, str]:
         """Write one sentence down. `so_far` is the language of the conversation, for unclear sentences."""
@@ -71,13 +97,18 @@ class Listener:
                 return text, language
         return _recognize(self._korean, sound).text.strip(), language
 
-    def someone_is_speaking(self) -> bool:
-        return self._detector.is_speech_detected()
 
-    def forget(self) -> None:
-        self._detector.reset()
-        self._recent = np.zeros(0, dtype=np.float32)
-        self._fed = 0
+class AnyListener:
+    """Turns audio blocks into English, Japanese, Chinese, Cantonese or Korean sentences."""
+
+    def __init__(self, progress: models.Progress) -> None:
+        self._recognizer = _japanese("auto", progress)  # The model for Japanese knows all of these.
+        self.sentences = Sentences(PC_PAUSE_SECONDS, PC_LONGEST_SECONDS)
+
+    def read(self, sound: np.ndarray, _so_far: str) -> tuple[str, str]:
+        result = _recognize(self._recognizer, sound)
+        text = result.text.strip()
+        return text if re.search(r"\w", text) else "", result.lang.strip("<|>")
 
 
 def _korean(name: str, progress: models.Progress) -> sherpa_onnx.OfflineRecognizer:
@@ -123,6 +154,11 @@ def _recognize(recognizer: sherpa_onnx.OfflineRecognizer, sound: np.ndarray):
 
 
 class Ears(QObject):
+    """Listens to the microphone."""
+
+    CANNOT = "마이크로 들을 수 없습니다."
+    LOST = "마이크 소리가 끊겼습니다."
+
     loading = Signal(float, float)  # Bytes downloaded and bytes in all.
     ready = Signal()
     speaking = Signal()
@@ -136,7 +172,7 @@ class Ears(QObject):
         self._covered = threading.Event()
         self._stopped = threading.Event()
 
-    def start(self, language: str, name: str) -> None:
+    def start(self, language: str = "auto", name: str = "") -> None:
         """Listen for "ko", "ja", or "auto" for both. In Korean, listen carefully for the name."""
         if language != "auto":
             self.language = language
@@ -153,28 +189,35 @@ class Ears(QObject):
     def uncover(self) -> None:
         self._covered.clear()
 
+    def _listener(self, language: str, name: str, progress: models.Progress) -> Listener:
+        return Listener(name, language, progress)
+
+    def _open(self, put: Callable[[np.ndarray], None]) -> contextlib.AbstractContextManager:
+        """Give `put` the sound for as long as the context lasts."""
+        return sounddevice.InputStream(
+            samplerate=RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=BLOCK,
+            callback=lambda data, *_: put(data[:, 0].copy()),
+        )
+
     def _run(self, stopped: threading.Event, language: str, name: str) -> None:
         blocks: queue.Queue = queue.Queue()
         problem = "음성 인식 모델을 준비하지 못했습니다."
         try:
-            listener = Listener(
-                name, language, lambda *amounts: stopped.is_set() or self.loading.emit(*amounts)
+            listener = self._listener(
+                language, name, lambda *amounts: stopped.is_set() or self.loading.emit(*amounts)
             )
             if stopped.is_set():  # Turned off during the download.
                 return
-            problem = "마이크로 들을 수 없습니다."
-            with sounddevice.InputStream(
-                samplerate=RATE,
-                channels=1,
-                dtype="float32",
-                blocksize=BLOCK,
-                callback=lambda data, *_: blocks.put(data[:, 0].copy()),
-            ):
+            problem = self.CANNOT
+            with self._open(blocks.put):
                 self.ready.emit()
                 self._listen(listener, blocks, stopped)
         except queue.Empty:
             if not stopped.is_set():
-                self.failed.emit("마이크 소리가 끊겼습니다.")
+                self.failed.emit(self.LOST)
         except Exception as error:
             traceback.print_exc()
             if not stopped.is_set():
@@ -185,11 +228,12 @@ class Ears(QObject):
         while not stopped.is_set():
             block = blocks.get(timeout=SILENT_MICROPHONE_SECONDS)
             if self._covered.is_set():
-                listener.forget()
+                listener.sentences.forget()
                 was_speaking = False
                 continue
-            sentences = listener.feed(block, self.language)
-            speaking = listener.someone_is_speaking()
+            sentences = [listener.read(sound, self.language) for sound in listener.sentences.feed(block)]
+            sentences = [(text, language) for text, language in sentences if text]
+            speaking = listener.sentences.someone_is_speaking()
             if speaking and not was_speaking:
                 self.speaking.emit()
             if was_speaking and not speaking and not sentences:
@@ -197,3 +241,16 @@ class Ears(QObject):
             was_speaking = speaking
             for sentence in sentences:
                 self.heard.emit(*sentence)
+
+
+class PcEars(Ears):
+    """Listens to what this PC plays, without the pet's own voice. The microphone is not part of it."""
+
+    CANNOT = "PC에서 나오는 소리를 들을 수 없습니다."
+    LOST = "PC에서 나오는 소리가 끊겼습니다."
+
+    def _listener(self, language: str, name: str, progress: models.Progress) -> AnyListener:
+        return AnyListener(progress)
+
+    def _open(self, put: Callable[[np.ndarray], None]) -> contextlib.AbstractContextManager:
+        return pc_sound.listen(put, RATE)
