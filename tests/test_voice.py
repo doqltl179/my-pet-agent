@@ -1,4 +1,5 @@
 import queue
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -120,8 +121,10 @@ def test_a_tiny_last_piece_is_fine(samples):
     np.testing.assert_allclose(sound, last)
 
 
-def test_the_end_of_an_answer_is_told_when_all_of_it_is_on_its_way(monkeypatch):
-    events, happened = queue.Queue(), []
+@pytest.fixture
+def speaker(monkeypatch):
+    """What was written, and at the end the events the pet knew of when the speaker closed."""
+    happened = []
 
     class Speaker:
         def __init__(self, **_):
@@ -134,13 +137,29 @@ def test_the_end_of_an_answer_is_told_when_all_of_it_is_on_its_way(monkeypatch):
             happened.append(len(part))
 
         def __exit__(self, *_):
-            happened.append([events.get_nowait()[0] for _ in range(events.qsize())][-1])
+            told = [events.get_nowait()[0] for _ in range(events.qsize())]
+            happened.append([name for name in told if name != "level"])
 
+    events = queue.Queue()
     monkeypatch.setattr(sounddevice, "OutputStream", Speaker)
-    voice._play(iter(talk(0.1)), events)
-    assert sum(happened[:-1]) == RATE
-    assert happened[-1] == "finished"  # Closing takes as long as the silence, and the user may answer.
-    assert events.empty()
+    return SimpleNamespace(events=events, happened=happened)
+
+
+def test_the_end_of_an_answer_is_told_once_when_all_of_it_is_on_its_way(speaker):
+    voice._play(iter(talk(0.1)), speaker.events)
+    assert sum(speaker.happened[:-1]) == RATE
+    assert speaker.happened[-1] == ["started", "finished"]  # Closing takes time, and the user may answer.
+    assert speaker.events.empty()
+
+
+def test_an_answer_that_breaks_off_is_not_finished(speaker):
+    def broken():
+        yield talk(0.1)[0]
+        raise MemoryError("그래픽 메모리 부족")
+
+    with pytest.raises(MemoryError):
+        voice._play(broken(), speaker.events)
+    assert speaker.happened[-1] == ["started"]  # The pet shows the whole answer when it hears "failed".
 
 
 def test_every_answer_is_evened_from_the_start(monkeypatch):

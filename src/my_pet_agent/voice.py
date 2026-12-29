@@ -204,7 +204,8 @@ def _play(chunks, events) -> None:
                         speaker.write(part.reshape(-1, 1))
                         events.put(("level", min(1.0, float(np.sqrt(np.mean(part**2))) * 6)))
                     chunk, _ = waiting.get()
-                events.put(("finished", None))  # Only silence is left, and the user may answer already.
+                if not problems:
+                    events.put(("finished", None))  # Only silence is left, and the user may answer already.
         except Exception as error:
             problems.append(error)
 
@@ -213,6 +214,8 @@ def _play(chunks, events) -> None:
     try:
         for chunk, rate in chunks:
             waiting.put((chunk, rate))
+    except Exception as error:
+        problems.append(error)
     finally:
         waiting.put((None, 0))
         player.join()
