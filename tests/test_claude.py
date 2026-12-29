@@ -578,8 +578,8 @@ def test_it_translates_and_remembers_at_once(talk):
     said, wishes = talk("나 커피 끊었어. 그리고 이 영상 번역해 줘", raw, memories="없음")
     update = Update([Memory("커피를 끊었다", date.today())], unasked=True)
     assert (said, wishes) == ("응!", Wishes(update=update, translate="on"))
-    raw = "응! <remember>없음</remember> <translate>"
-    assert talk("이 영상 번역해 줘", raw, memories="없음") == ("응!", Wishes(translate="on"))
+    for raw in ("응! <remember>없음</remember> <translate>", "응! <remember>없음 <translate>"):
+        assert talk("이 영상 번역해 줘", raw, memories="없음") == ("응!", Wishes(translate="on"))
 
 
 def test_what_was_found_cannot_make_the_pet_translate(searcher):
