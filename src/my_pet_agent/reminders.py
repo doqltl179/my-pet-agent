@@ -3,15 +3,11 @@
 import calendar
 import contextlib
 import json
-import os
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
-
-from my_pet_agent import settings
+from my_pet_agent.kept import Kept, clean, describe_day
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 NAMED_DAYS = {"daily": DAYS, "weekdays": DAYS[:5], "weekends": DAYS[5:]}
@@ -20,9 +16,6 @@ SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 LATE = timedelta(minutes=5)  # From then on the pet says that it is late.
 ABOUT_LETTERS, SAY_LETTERS = 80, 200
 LONGEST_MINUTES = 366 * 24 * 60  # A larger number would end after the last year there is.
-BRACKETS = re.compile(
-    r"[\[\]<>]"
-)  # In a list for Claude, what follows them would look like the user's words.
 REMIND = re.compile(r"<remind>(.*?)(?:</remind>|$)", re.DOTALL | re.IGNORECASE)
 UNREMIND = re.compile(r"<unremind>(.*?)(?:</unremind>|$)", re.DOTALL | re.IGNORECASE)
 
@@ -68,7 +61,7 @@ def split(answer: str, now: datetime) -> tuple[str, Plan | None]:
 
 def _read(raw: dict, now: datetime) -> Reminder:
     """Raises ValueError and the like for what cannot be understood."""
-    about = _clean(raw.get("about"), ABOUT_LETTERS)
+    about = clean(raw.get("about"), ABOUT_LETTERS)
     if not about:
         raise ValueError("no reason")
     when, repeat = str(raw.get("when") or "").strip(), str(raw.get("repeat") or "").strip().lower()
@@ -81,16 +74,11 @@ def _read(raw: dict, now: datetime) -> Reminder:
     repeat = _repeat(repeat, start)
     # "Now" may be a few seconds ago by the time the answer is here.
     at = next_time(start, repeat, now - timedelta(minutes=1))
-    return Reminder(about, _clean(raw.get("say"), SAY_LETTERS) or about, start, repeat, at)
+    return Reminder(about, clean(raw.get("say"), SAY_LETTERS) or about, start, repeat, at)
 
 
 def _time(text: str) -> datetime:
     return datetime.fromisoformat(text).replace(tzinfo=None)
-
-
-def _clean(text: object, letters: int) -> str:
-    text = " ".join(BRACKETS.sub(" ", str(text or "")).split())[:letters]
-    return text.encode("utf-8", "replace").decode("utf-8")  # Half an emoji cannot be written to a file.
 
 
 def _repeat(repeat: str, start: datetime) -> str:
@@ -148,14 +136,10 @@ def describe(reminder: Reminder, language: str = "ko") -> str:
 
 
 def describe_time(at: datetime, language: str = "ko") -> str:
-    japanese = language == "ja"
-    year = "" if at.year == datetime.now().year else f"{at.year}年" if japanese else f"{at.year}년 "
-    clock = f"{at.hour % 12 if japanese else at.hour % 12 or 12}:{at:%M}"
-    if japanese:
-        noon = "午前" if at.hour < 12 else "午後"
-        return f"{year}{at.month}月{at.day}日（{'月火水木金土日'[at.weekday()]}）{noon}{clock}"
-    noon = "오전" if at.hour < 12 else "오후"
-    return f"{year}{at.month}월 {at.day}일 ({'월화수목금토일'[at.weekday()]}) {noon} {clock}"
+    day = describe_day(at, language)
+    if language == "ja":
+        return f"{day}{'午前' if at.hour < 12 else '午後'}{at.hour % 12}:{at:%M}"
+    return f"{day} {'오전' if at.hour < 12 else '오후'} {at.hour % 12 or 12}:{at:%M}"
 
 
 def describe_repeat(repeat: str, language: str = "ko") -> str:
@@ -178,15 +162,8 @@ def describe_repeat(repeat: str, language: str = "ko") -> str:
     return ("毎週" if japanese else "매주 ") + "·".join(letters[DAYS.index(day)] for day in days)
 
 
-class Reminders(QObject):
-    changed = Signal()
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.lost = False  # The file could not be read.
-        self._in_the_way = False  # And it is still there, so nothing can be saved yet.
-        self._all = self._load()
-        self._last_id = max((reminder.id for reminder in self._all), default=0)
+class Reminders(Kept):
+    NAME = "reminders"
 
     def all(self) -> list[Reminder]:
         return sorted(self._all, key=lambda reminder: reminder.at)
@@ -213,9 +190,7 @@ class Reminders(QObject):
                 self._last_id += 1
                 kept.append(replace(new, id=self._last_id))
             added += same or kept[-1:]
-        self._save(kept)
-        self._all = kept
-        self.changed.emit()
+        self._keep(kept)
         return added, removed
 
     def is_due(self, now: datetime) -> bool:
@@ -235,48 +210,12 @@ class Reminders(QObject):
         # "Every 30 minutes" is of no use for the time the PC was off.
         return [reminder for reminder in due if reminder.repeat[-1:] != "m" or now - reminder.at < LATE]
 
-    def _load(self) -> list[Reminder]:
-        try:
-            entries = json.loads(_file().read_text(encoding="utf-8"))
-            return [
-                Reminder(
-                    _clean(entry["about"], ABOUT_LETTERS),
-                    _clean(entry["say"], SAY_LETTERS),
-                    start := _time(entry["start"]),
-                    _repeat(entry["repeat"], start),
-                    _time(entry["at"]),
-                    int(entry["id"]),
-                )
-                for entry in entries
-            ]
-        except FileNotFoundError:
-            return []
-        except OSError:  # Another program may use it just now, so the next start may read it.
-            self.lost = self._in_the_way = True
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
-            self.lost = self._in_the_way = True
-            with contextlib.suppress(OSError):
-                self._put_aside()
-        return []
-
-    def _put_aside(self) -> None:
-        with contextlib.suppress(FileNotFoundError):  # The user may have moved it.
-            _file().replace(_file().with_name(f"reminders-broken {datetime.now():%Y-%m-%d %H-%M-%S}.json"))
-        self._in_the_way = False
-
-    def _save(self, reminders: list[Reminder]) -> None:
-        entries = [asdict(reminder) for reminder in reminders]
-        text = json.dumps(entries, ensure_ascii=False, indent=2, default=datetime.isoformat)
-        settings.HOME.mkdir(parents=True, exist_ok=True)
-        if self._in_the_way:
-            self._put_aside()
-        new = _file().with_suffix(".new")  # Never half a file, even when the PC turns off now.
-        with new.open("w", encoding="utf-8") as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-        new.replace(_file())
-
-
-def _file() -> Path:
-    return settings.HOME / "reminders.json"
+    def _read(self, entry: dict) -> Reminder:
+        return Reminder(
+            clean(entry["about"], ABOUT_LETTERS),
+            clean(entry["say"], SAY_LETTERS),
+            start := _time(entry["start"]),
+            _repeat(entry["repeat"], start),
+            _time(entry["at"]),
+            int(entry["id"]),
+        )

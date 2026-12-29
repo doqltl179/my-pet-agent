@@ -1634,7 +1634,7 @@ def test_windows_tells_that_the_reminders_are_lost_even_without_a_greeting(new_p
     assert shown == []
     new_pet.reminders.lost = True
     new_pet.start()
-    assert shown == [("모모: 알림", app.LOST)]
+    assert shown == [("모모: 알림", app.RemindersWindow.LOST)]
 
 
 def test_the_menu_shows_the_reminders(pet):

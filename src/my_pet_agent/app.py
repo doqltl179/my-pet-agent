@@ -18,7 +18,7 @@ from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running, sure
 from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
-from my_pet_agent.reminders_window import LOST, RemindersWindow
+from my_pet_agent.reminders_window import RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
 from my_pet_agent.voice import speak
 from my_pet_agent.watcher import FREE, Moment, Watcher
@@ -253,7 +253,7 @@ class Pet(QObject):
         self.watcher.start()
         self._show_signs()
         if self.reminders.lost:  # The greeting tells it, too, but may never come.
-            self.tray.showMessage(f"{self._names['ko']}: 알림", LOST)
+            self.tray.showMessage(f"{self._names['ko']}: 알림", RemindersWindow.LOST)
 
     def close(self) -> None:
         self.watcher.stop()

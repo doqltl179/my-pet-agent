@@ -8,9 +8,11 @@ from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from my_pet_agent import reminders_window, settings
+from my_pet_agent import kept_window, settings
 from my_pet_agent.reminders import Plan, Reminder, Reminders
-from my_pet_agent.reminders_window import LOST, NOTHING, RemindersWindow
+from my_pet_agent.reminders_window import RemindersWindow
+
+LOST, NOTHING = RemindersWindow.LOST, RemindersWindow.NOTHING
 
 
 @pytest.fixture
@@ -23,7 +25,7 @@ def store(monkeypatch, tmp_path):
 def window(store, monkeypatch):
     QApplication.instance() or QApplication([])
     told = []
-    monkeypatch.setattr(reminders_window, "announce", lambda _, text: told.append(text))
+    monkeypatch.setattr(kept_window, "announce", lambda _, text: told.append(text))
     window = RemindersWindow(store)
     window.told = told
     window.show()
