@@ -2217,6 +2217,7 @@ def live(pet):
     assert live.on
     live.voice("started", "finished")
     finish(pet._listen_again)
+    finish(pet._translation_read)
     assert pet.state == "translating"
     pet.voice.said.clear()
     return live
@@ -2233,6 +2234,11 @@ def test_the_pet_translates_what_the_pc_plays_when_asked(pet):
     assert pet.voice.said == ["응, 번역해 줄게!"]
     live.voice("finished")
     finish(pet._listen_again)
+    assert "나를 눌러 줘" in pet.bubble.text and not pet.ears.covered  # The voice did not say that.
+    assert pet._translation_read.interval() > 3000
+    live.pc.ready.emit()  # There is no need to say it again.
+    assert "나를 눌러 줘" in pet.bubble.text and pet.voice.said == ["응, 번역해 줄게!"]
+    finish(pet._translation_read)
     assert pet.voice.said == ["응, 번역해 줄게!", "안녕하세요."]
     assert pet.bubble.text == "안녕하세요."
     assert pet.window.accessibleDescription().startswith(pet_window.MOOD_NAMES["translating"])
@@ -2298,7 +2304,13 @@ def test_it_can_be_switched_in_the_menu(pet):
     live.pc.loading.emit(1e8, 2e8)
     assert "50%" in pet.bubble.text
     live.pc.ready.emit()
-    assert pet.bubble.text == f"{app.HEARS_THE_PC['ko']} {app.HOW_TO_STOP['ko'][True]}"
+    news = f"{app.HEARS_THE_PC['ko']} {app.HOW_TO_STOP['ko'][True]}"
+    assert pet.bubble.text == news
+    live.plays("Hello.")
+    live.becomes("안녕하세요.")
+    assert (pet.bubble.text, pet.voice.said) == (news, [])
+    finish(pet._translation_read)
+    assert pet.voice.said == ["안녕하세요."]
     pet._translating.trigger()
     assert not live.on and pet.state == "idle"
 
@@ -2308,6 +2320,8 @@ def test_without_the_microphone_only_a_click_is_offered(pet):
     pet._translating.trigger()
     live = Translating(pet)
     assert live.on
+    live.pc.loading.emit(1e8, 2e8)
+    assert "50%" in pet.bubble.text  # The user asked for it, so it is not quiet about this.
     live.pc.ready.emit()
     assert pet.bubble.text.endswith(app.HOW_TO_STOP["ko"][False])
     pet.window.clicked.emit()
@@ -2319,12 +2333,15 @@ def test_the_menu_waits_for_an_answer_that_is_on_its_way(pet):
     pet.ears.heard.emit("모모야 뭐 해?", "ko")
     pet._translating.trigger()
     live = Translating(pet)
+    live.pc.ready.emit()
     live.plays("Hello.")
     live.becomes("안녕하세요.")
     pet.brain.answered.emit("놀아!")
     live.voice("started", "finished")
     assert live.on and pet.voice.said == ["놀아!"]
     finish(pet._listen_again)
+    assert pet.bubble.text.endswith(app.HOW_TO_STOP["ko"][True])
+    finish(pet._translation_read)
     assert pet.voice.said == ["놀아!", "안녕하세요."]
 
 
@@ -2378,7 +2395,10 @@ def test_a_reminder_comes_in_between(pet, live, notes):
     live.voice("finished")
     assert live.on
     finish(pet._listen_again)
-    assert pet.state == "translating" and pet.voice.said == ["하나.", "약 먹자!", "둘."]
+    assert pet.state == "translating" and pet.voice.said == ["하나.", "약 먹자!"]
+    assert "알림: 약 먹기" in pet.bubble.text  # The voice did not say when it was set for.
+    finish(pet._translation_read)
+    assert pet.voice.said == ["하나.", "약 먹자!", "둘."]
 
 
 @pytest.mark.parametrize("voice", [True, False])
@@ -2396,6 +2416,9 @@ def test_a_translation_does_not_talk_over_a_reminder(pet, live, notes, voice):
     if voice:
         live.voice("started", "finished")
     finish(pet._listen_again)
+    assert "약 먹자!" in pet.bubble.text
+    assert pet._translation_read.interval() > (2000 if voice else 5000)
+    finish(pet._translation_read)
     assert (pet.voice.said[-1] if voice else pet.bubble.text) == "둘."
 
 

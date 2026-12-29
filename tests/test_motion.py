@@ -163,6 +163,9 @@ def test_the_pet_bounces_to_its_voice():
     motion = Motion()
     assert max(pose.lift for pose in poses(motion, "talking", 0, 1, level=0)) == 0
     assert max(pose.lift for pose in poses(motion, "talking", 1, 1, level=1)) > 6
+    poses(motion, "translating", 2, 1, level=0)
+    assert max(abs(pose.tilt) for pose in poses(motion, "translating", 3, 2, level=0)) < 0.1
+    assert max(abs(pose.tilt) for pose in poses(motion, "translating", 5, 2, level=0.5)) > 1
 
 
 def test_less_motion_keeps_the_body_still(pet, clock, monkeypatch):
