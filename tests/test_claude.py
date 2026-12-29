@@ -696,6 +696,7 @@ def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
         ("< Translate ></ translate >", (DONE["ko"], Wishes(translate="on"))),
         ("응! <translate>on</translate>", ("응!", Wishes(translate="on"))),
         ("응! <translate> OFF </translate>", ("응!", Wishes(translate="off"))),
+        ("응! <translate>ja</translate>", ("응!", Wishes(translate="ja"))),
         ("응! <translate>off", ("응!", Wishes(translate="off"))),
         ("그만할게! <translate>off.</translate>", ("그만할게!", Wishes(translate="off"))),
         ("<translate>off 그만할게!", ("그만할게!", Wishes(translate="off"))),

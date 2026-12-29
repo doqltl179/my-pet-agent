@@ -306,7 +306,9 @@ class Pet(QObject):
         self._listening = self.menu.addAction("듣기", self._toggle_listening)
         self._listening.setCheckable(True)
         self._listening.setChecked(True)
-        self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
+        self._stop_looking = self.menu.addAction(
+            "화면 그만 보기", lambda: self._stop_conversation(but_translate=True)
+        )
         self._stop_looking.setEnabled(False)
         self._translating = self.menu.addAction("실시간 번역", self._toggle_translating)
         self._translating.setCheckable(True)
@@ -674,14 +676,19 @@ class Pet(QObject):
     def _translate_as_wished(self, wish: str) -> tuple[str, str]:
         """What to say when it went wrong, and what the bubble shows."""
         language = self.ears.language
-        if self.live.on == (wish == "on"):
+        into = wish if wish in TRANSLATING else language
+        if not self.live.on and wish == "off":
             return "", ""
-        if self.live.on:
+        if wish == "off":
             self._end_translation()
             return "", f"\n\n{TRANSLATING[language]}: {ON_OFF[language][False]}"
+        if self.live.on:
+            if into != self.live.language:
+                self.live.turn_to(into)
+            return "", ""
         if self._translated or not self._may_listen():  # The user stopped it while Claude was thinking.
             return TRANSLATION_ENDED[language], ""
-        self._start_translating(explains=False)  # The bubble does it already.
+        self._start_translating(into, explains=False)  # The bubble does it already.
         return "", f"\n\n{TRANSLATING[language]}: {ON_OFF[language][True]}\n{HOW_TO_STOP[language][True]}"
 
     def _toggle_translating(self) -> None:
@@ -689,14 +696,14 @@ class Pet(QObject):
             self._stop_translating()
             return
         self._drop_moment()
-        self._start_translating(explains=True)
+        self._start_translating(self.ears.language, explains=True)
         if self.state == "translating":
             self._say_it_loads()
 
-    def _start_translating(self, explains: bool) -> None:
+    def _start_translating(self, language: str, explains: bool) -> None:
         """Hear and translate at once, but say it only after the answer that is on its way."""
         self._explains, self._hears_the_pc = explains, False
-        self.live.start(self.ears.language)
+        self.live.start(language)
         if self.state in ("thinking", "talking"):
             self.live.wait()
         else:
@@ -793,7 +800,7 @@ class Pet(QObject):
             self._stop_translating()
 
     def _stop_translating(self, problem: str = "") -> None:
-        if self.state in ("translating", "open"):
+        if self.state == "translating" or (self.state == "open" and not problem):
             self._rest("실시간 번역을 멈춤")
         else:
             self._end_translation()
@@ -1056,6 +1063,7 @@ class Pet(QObject):
             return
         self._watch(False)
         self._answer, self._memo, self._answer_seconds = reason, "", ANSWER_SECONDS
+        self._listens_first = self.live.on
         self._set_state("talking")
         self._show_only()  # And stay awake, so that the user can simply say it again.
 
@@ -1279,13 +1287,15 @@ class Pet(QObject):
         self.ears.stop()
         self._stop_conversation()
 
-    def _stop_conversation(self) -> None:
+    def _stop_conversation(self, but_translate: bool = False) -> None:
         """Stop waiting for more, but let an answer that is on its way finish."""
         self._drop_moment()
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
         self._may_look = self.state == "idle"  # Asleep, there is nothing to say no to.
+        if but_translate and self.live.on:
+            return
         if self.state in ("open", "translating"):
             self._rest("설정이나 메뉴에서 대화를 멈춤")
         else:

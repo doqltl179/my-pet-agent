@@ -2496,6 +2496,45 @@ def test_a_wish_for_what_is_so_already_changes_nothing(pet, live):
     assert not live.on and pet._memo == ""
 
 
+@pytest.mark.parametrize(
+    ("heard", "language", "wish"),
+    [("モモ、この動画も訳して", "ja", "on"), ("모모야, 일본어로 번역해 줘", "ko", "ja")],
+)
+def test_it_goes_on_in_the_language_the_user_wants(pet, live, heard, language, wish):
+    pet.ears.heard.emit(heard, language)
+    pet.brain.wished.emit("うん！", Wishes(translate=wish))
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert (pet.state, live.on, live.translator.language) == ("translating", True, "ja")
+
+
+def test_the_language_can_be_chosen_from_the_start(pet):
+    pet.ears.heard.emit("모모야, 이 영상 일본어로 번역해 줘", "ko")
+    pet.brain.wished.emit("응!", Wishes(translate="ja"))
+    assert Translating(pet).translator.language == "ja" and "실시간 번역: 켜짐" in pet._memo
+
+
+def test_not_to_look_at_the_screen_does_not_stop_it(pet, live, screen):
+    pet.ears.heard.emit("모모야, 화면 봐 줘", "ko")
+    pet._stop_looking.trigger()
+    assert live.on and not watching_sign(pet)
+    pet.brain.answered.emit("응!")
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.state == "translating"
+
+
+def test_the_user_need_not_call_again_after_a_failure(pet, live):
+    pet.ears.heard.emit("모모야, 뭐 해?", "ko")
+    pet.brain.failed.emit("대답하지 못했어.")
+    finish(pet._listen_again)
+    assert pet.state == "open" and live.on
+    live.translator.failed.emit("연결이 끊겼어.")  # And now the user is speaking.
+    assert pet.state == "open" and not live.on
+    pet.ears.heard.emit("뭐 해?", "ko")
+    assert pet.brain.asked[-1] == "뭐 해?"
+
+
 def test_a_late_answer_does_not_undo_a_stop(pet, live):
     pet.ears.heard.emit("모모야, 다음 영상도 계속 번역해 줘", "ko")
     pet.window.clicked.emit()
@@ -2621,6 +2660,8 @@ def test_what_was_only_shown_does_not_vanish_when_the_translation_begins(pet, fa
         pet.brain.wished.emit("적어 뒀어!", Wishes("우유 사기"))
         live.voice("started", "finished")
     finish(pet._listen_again)
+    if failed:  # The user may want to say it again first.
+        finish(pet._talk_on)
     assert pet.voice.said[-1] == "안녕하세요." and pet.bubble.text.startswith("안녕하세요.")
     assert ("한도 초과" if failed else "메모: 우유 사기") in pet.bubble.text
     assert app.HOW_TO_STOP["ko"][True] in pet.bubble.text

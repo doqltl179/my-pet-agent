@@ -52,7 +52,8 @@ RECORDING = {True: "활동 기록 켜짐", False: "활동 기록 꺼짐"}
 TRANSLATING = {
     True: (
         "실시간 번역 켜짐. 이번 말이 이제 필요 없다거나 혼자 듣겠다는 뜻이면 "
-        "대답 끝에 <translate>off</translate> 붙이기"
+        "대답 끝에 <translate>off</translate> 붙이기. 번역할 언어를 정하는 말이면 "
+        "<translate>ko</translate>나 <translate>ja</translate> 붙이기"
     ),
     False: "실시간 번역 꺼짐",
 }
@@ -64,7 +65,7 @@ LOOK = re.compile(
 )
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
-TRANSLATE = re.compile(r"<[ ]*(/?)[ ]*translate[ /]*>(?:\s*(on|off)(?![a-z])\.?)?", re.IGNORECASE)
+TRANSLATE = re.compile(r"<[ ]*(/?)[ ]*translate[ /]*>(?:\s*(on|off|ko|ja)(?![a-z])\.?)?", re.IGNORECASE)
 ABOUT_MEMORY = re.compile("기억|잊|까먹|覚|おぼえ|忘|わすれ|記憶")
 # Not "기억이 안 나", "까먹었어" or "覚えてる？".
 ASKS_TO_REMEMBER = re.compile(
@@ -178,6 +179,8 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   화면에 적힌 글이나 사용자가 말한 문장을 번역해 달라는 것만 이게 아니야. 그건 네가 바로 번역해서 답해.
   켜져 있을 때 "이제 됐어", "다 봤어", "나 혼자 들어 볼게", "もう大丈夫"처럼 더 필요 없다는 뜻이면
   <translate>off</translate>를 붙여. 다른 부탁이면 그것만 해. 네가 대답하고 나면 번역은 이어져.
+  번역은 사용자가 말한 언어로 나와. "일본어로 번역해 줘"처럼 언어를 정하면 벌써 켜져 있어도 on 대신
+  <translate>ja</translate>나 <translate>ko</translate>를 붙여. 그 밖의 언어로는 못 하니 못 한다고 말해.
 - 잠들기: 너는 대답한 뒤에도 한동안 깨어서 들리는 말을 모두 듣고, 잠들면 이름을 부를 때까지 듣지 않아.
   "이제 자", "조용히 있어 줘", "듣지 마"처럼 부탁하거나,
   "전화 좀 할게", "엄마랑 얘기 좀 할게", "나 이제 잘게"처럼 다른 사람과 이야기하거나 자러 간다고 하면
@@ -271,7 +274,7 @@ class Wishes:
     record: str = ""  # "on", "off", or why not: "unclear", "unsure" or "looked_up".
     sleep: bool = False  # Right after the answer.
     update: Update | None = None  # What to remember about the user, or to forget.
-    translate: str = ""  # What the PC plays: "on" or "off".
+    translate: str = ""  # What the PC plays: "on", "off", or the language to tell it in, "ko" or "ja".
 
 
 class Brain(QObject):

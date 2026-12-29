@@ -111,6 +111,16 @@ def test_it_keeps_listening_while_somebody_else_speaks(live):
     assert asked(live) == ["One.", "Two."]
 
 
+def test_it_can_go_on_in_another_language(live):
+    live.ears.heard.emit("One.", "en")
+    live.turn_to("ja")
+    assert (live.on, live.ears.on, live.translator.language) == (True, True, "ja")
+    live.ears.heard.emit("둘.", "ko")
+    live.ears.heard.emit("三。", "ja")  # Nobody needs this one now.
+    live.translator.translated.emit("2。")
+    assert asked(live) == ["One.", "둘."] and live.told == ["2。"]
+
+
 def test_after_the_end_nothing_comes(live):
     live.ears.heard.emit("One.", "en")
     live.stop()

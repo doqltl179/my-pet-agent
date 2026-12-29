@@ -27,7 +27,7 @@ class LiveTranslation(QObject):
         super().__init__()
         self._ears, self._translator = ears, translator
         self.on = False
-        self._language = ""
+        self.language = ""  # Everything is told in this one.
         self._heard: list[str] = []
         self._told = 0  # How many of these were given to the translator.
         self._next = ""  # Translated and not said yet.
@@ -42,8 +42,14 @@ class LiveTranslation(QObject):
     def start(self, language: str) -> None:
         """Tell everything in this language. What is in this language already is left out."""
         self.stop()
-        self.on, self._language = True, language
+        self.on, self.language = True, language
         self._ears.start()
+        self._translator.start(language)
+
+    def turn_to(self, language: str) -> None:
+        """Tell what comes from now on in this language instead. The ears need not start again."""
+        self.language = language
+        self._translating, self._next, self._told = False, "", len(self._heard)
         self._translator.start(language)
 
     def stop(self) -> None:
@@ -78,7 +84,7 @@ class LiveTranslation(QObject):
             self.ready.emit()
 
     def _on_heard(self, text: str, language: str) -> None:
-        if self.on and language != self._language:
+        if self.on and language != self.language:
             self._heard.append(text)
             self._go_on()
 
