@@ -42,12 +42,14 @@ KINDS = {
     "unrecord": "활동 기록을 끔",
     "look_away": "화면을 그만 봄",
     "news": "자기에게 바뀐 점을 말함",
+    "hush": "하던 말을 그만둠",
+    "go_on": "하던 말을 계속함",
     "talk": "대답만 함",
     "other": "그 밖의 일을 함",
     "nothing": "아무 말도 하지 않음",
 }
 WISH = re.compile(
-    r"<\s*(memo|메모|メモ|remind|unremind|sleep|(?:record|translate)(?:\s*>\s*off)?|look\s*>\s*off)",
+    r"<\s*(memo|메모|メモ|remind|unremind|sleep|hush|go_on|(?:record|translate)(?:\s*>\s*off)?|look\s*>\s*off)",
     re.IGNORECASE,
 )
 SAME = {
@@ -61,6 +63,8 @@ STATES = {
     "translating": "번역하는 중",
     "recording": "활동을 기록하는 중",
     "told_not_to_look": "화면을 보지 말라고 한 뒤",
+    "over": "말하는 도중",
+    "stopped": "이름을 불러 멈춘 뒤",
 }
 
 # The pet tells two or three of its newest changes, so these, put on top of the real ones, show that it talks
@@ -111,6 +115,8 @@ class Case:
     translating: bool = False  # What the PC plays, already.
     recording: bool = False  # What the user does, already.
     told_not_to_look: bool = False  # Earlier.
+    over: str = ""  # What the pet was saying when it heard the sentence.
+    stopped: bool = False  # It does not say the rest of that any more.
 
     def group(self) -> str:
         along = ", 화면을 보는 중" if self.picture else ""
@@ -230,7 +236,7 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
     first = showing(0 if case.picture else None)
     for state in STATES:  # An older pet, to compare with, may not know all of them.
         if getattr(case, state) and hasattr(pet.brain.Question, state):
-            first[state] = True
+            first[state] = getattr(case, state)
         elif getattr(case, state) and state == "told_not_to_look":
             first["may_look"] = False  # It did not look again before it was asked to with certain words.
     question = pet.brain.Question(case.sentence, language, reminders=pet.reminders, **first)

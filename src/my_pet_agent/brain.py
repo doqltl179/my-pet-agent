@@ -57,6 +57,21 @@ TRANSLATING = {
     ),
     False: "실시간 번역 꺼짐",
 }
+# Beside words that were heard while the pet talked. No word of the user does anything by itself.
+OVER = (
+    '네가 "{}"라고 말하는 도중에 들린 말. 더 듣고 싶지 않거나 알았다며 말을 자르는 뜻이면 <hush>만 쓰기. '
+    "너에게 묻거나 부탁하거나, 고쳐 주거나, 네 말에 의견을 말하면 평소처럼 답하기. "
+    "더 말해 보라는 맞장구거나, 다른 사람에게 한 말이거나, "
+    "네 목소리가 되돌아온 것(잘못 받아 적히기도 함)이면 <go_on>만 쓰기"
+)
+# The same after the user called it by its name, so that it has stopped already.
+STOPPED = (
+    '네가 "{}"라고 말하다가 이 말을 듣고 멈춤. 더 듣고 싶지 않거나 알았다며 말을 자르는 뜻일 뿐이면 '
+    "<hush>만 쓰기. 틀렸다거나 아니라고 하면 고쳐 말하거나 되묻기. 계속해 달라면 멈춘 데부터 이어서 말하기. "
+    "그 밖에는 평소처럼 답하기"
+)
+HUSHED = re.compile("<[ /]*hush[ /]*>", re.IGNORECASE)
+GO_ON = re.compile("<[ /]*go[ _-]*on[ /]*>", re.IGNORECASE)
 # Claude answers this when it needs to see the screen, maybe with the number of a monitor.
 STOP_LOOKING = re.compile(
     r"<[ /]*look[ /]*(?:off|그만)[^<>]*>|<[ /]*look[ /]*>\s*(?:off(?![a-z])|그만)\.?(?:\s*<[ /]*look[ /]*>)?",
@@ -304,6 +319,8 @@ class Question:
     monitors: str = ""  # Which there are, and which one is in the picture. Only when there are several.
     memories: str = ""  # What the pet knows about the user while it remembers. Told like reminders.
     learning: str = ""  # When to remember something. Set by Brain while the pet does.
+    over: str = ""  # What the pet was saying when it heard this.
+    stopped: bool = False  # It does not say the rest of that any more.
 
 
 @dataclass(frozen=True)
@@ -326,6 +343,8 @@ class Brain(QObject):
     wants_to_look = Signal(int)
     searching = Signal(str)  # Claude searches the web for these words before it answers.
     kept_quiet = Signal()  # Claude found nothing worth speaking first for.
+    had_enough = Signal()  # The user wants to hear no more, not even an answer to that.
+    not_for_it = Signal()  # It need not answer, and may go on with what it was saying.
     failed = Signal(str)  # This question got no answer, but the next one may.
     locked_out = Signal(str)  # Claude cannot be asked until the user does something.
     _opened = Signal(object, object)
@@ -401,13 +420,13 @@ class Brain(QObject):
     def show(self, picture: str, monitors: str = "", may_look: bool = False) -> None:
         """Ask the same question again, now with the picture Claude wanted to see."""
         if self._question is not None:
-            seen = {"picture": picture, "monitors": monitors, "may_look": may_look}
+            seen = {"picture": picture, "monitors": monitors, "may_look": may_look, "over": ""}
             self._put(replace(self._question, **seen))
 
     def refuse_to_show(self) -> None:
         """Ask the same question again, to be answered with what Claude has seen so far."""
         if self._question is not None:
-            self._put(replace(self._question, may_look=False))
+            self._put(replace(self._question, may_look=False, over=""))
 
     def _put(self, question: Question) -> None:
         self._question = question
@@ -536,6 +555,8 @@ class Brain(QObject):
             said = SAY.search(text)
             text = said[1] if said else ""
         text = LOOK.sub(" ", SAY_TAG.sub(" ", text))
+        hushed, goes_on = HUSHED.search(text), GO_ON.search(text)
+        text = GO_ON.sub(" ", HUSHED.sub(" ", text))
         text, plan = reminders.split(text, datetime.now())
         text, memo = memos.split(text)
         record = ""
@@ -560,6 +581,10 @@ class Brain(QObject):
                 self.answered.emit(answer)
             else:
                 self.kept_quiet.emit()
+        elif goes_on:
+            self.not_for_it.emit()
+        elif hushed and wishes == Wishes():
+            self.had_enough.emit()
         elif wishes != Wishes():
             if plan:
                 self._reminders = (
@@ -568,7 +593,7 @@ class Brain(QObject):
             done = MEMO_DONE if wishes == Wishes(memo) else SLEEP_DONE if wishes.sleep else DONE
             if no_memo:
                 answer = f"{done[language]} {MEMO_EMPTY[language]}"
-            self.wished.emit(answer or done[language], wishes)
+            self.wished.emit("" if hushed else answer or done[language], wishes)
         elif no_memo:
             self.answered.emit(MEMO_EMPTY[language])
         else:
@@ -676,6 +701,8 @@ def _messages(question: Question) -> str:
         about += [RECORDING[question.recording], TRANSLATING[question.translating]]
     if question.learning:
         about.append(question.learning)
+    if question.over:
+        about.append((STOPPED if question.stopped else OVER).format(" ".join(question.over.split())))
     text = f"[{', '.join(about)}] {question.text}"
     if question.first:
         text += f"\n{HOW_TO_SAY}"
