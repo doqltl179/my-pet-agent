@@ -64,7 +64,7 @@ LOOK = re.compile(
 )
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
-TRANSLATE = re.compile(r"<[ /]*translate[ /]*>(?:\s*(on|off)\s*(?:<[ /]*translate[ /]*>|$))?", re.IGNORECASE)
+TRANSLATE = re.compile(r"<[ ]*(/?)[ ]*translate[ /]*>(?:\s*(on|off)(?![a-z])\.?)?", re.IGNORECASE)
 ABOUT_MEMORY = re.compile("기억|잊|까먹|覚|おぼえ|忘|わすれ|記憶")
 # Not "기억이 안 나", "까먹었어" or "覚えてる？".
 ASKS_TO_REMEMBER = re.compile(
@@ -491,8 +491,9 @@ class Brain(QObject):
         record = self._record_wish(RECORD.findall(text), question.text)
         text = RECORD.sub(" ", text)
         translate = ""
-        for found in TRANSLATE.finditer(text):
-            translate = (found[1] or "on").lower()
+        for closes, wish in TRANSLATE.findall(text):
+            if not closes:
+                translate = wish.lower() or "on"
         text = TRANSLATE.sub(" ", text)
         no_memo = memo == ""  # "적어 뒀어" would not be true.
         sleep = not no_memo and SLEEP.search(text) is not None

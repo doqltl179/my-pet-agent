@@ -2496,6 +2496,13 @@ def test_a_wish_for_what_is_so_already_changes_nothing(pet, live):
     assert not live.on and pet._memo == ""
 
 
+def test_a_late_answer_does_not_undo_a_stop(pet, live):
+    pet.ears.heard.emit("모모야, 다음 영상도 계속 번역해 줘", "ko")
+    pet.window.clicked.emit()
+    pet.brain.wished.emit("응, 계속할게!", Wishes(translate="on"))
+    assert not live.on and pet.voice.said == [app.TRANSLATION_ENDED["ko"]]
+
+
 def test_after_only_its_name_it_listens_before_it_goes_on(pet, live):
     pet._quiet_until = datetime.max  # Whoever calls it wants it to listen.
     pet.ears.heard.emit("모모야", "ko")

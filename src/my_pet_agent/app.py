@@ -238,6 +238,7 @@ class Pet(QObject):
         # For live translation: tell how to stop it, once it hears.
         self._explains = self._hears_the_pc = False
         self._listens_first = False  # Before it goes on: the user only called, or was asked something.
+        self._translated = False  # When Claude was asked.
         self._news = ""  # What to tell between two parts of it.
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
@@ -565,7 +566,8 @@ class Pet(QObject):
         self._seen = {self._monitor} if picture else set()
         may_look = self._may_look and self._sees_more()
         known = {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
-        known["recording"], known["translating"] = self.watcher.recording, self.live.on
+        self._translated = self.live.on
+        known["recording"], known["translating"] = self.watcher.recording, self._translated
         known["memories"] = self.memories.for_claude() if self._remembering.isChecked() else ""
         known["monitors"] = eyes.for_claude(self._monitor if picture else None)
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look, **known))
@@ -677,7 +679,7 @@ class Pet(QObject):
         if self.live.on:
             self._end_translation()
             return "", f"\n\n{TRANSLATING[language]}: {ON_OFF[language][False]}"
-        if not self._may_listen():  # Turned off while Claude was thinking.
+        if self._translated or not self._may_listen():  # The user stopped it while Claude was thinking.
             return TRANSLATION_ENDED[language], ""
         self._start_translating(explains=False)  # The bubble does it already.
         return "", f"\n\n{TRANSLATING[language]}: {ON_OFF[language][True]}\n{HOW_TO_STOP[language][True]}"
