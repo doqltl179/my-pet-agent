@@ -220,6 +220,7 @@ class Pet(QObject):
         self._explains = self._hears_the_pc = False
         self._listens_first = False  # Before it goes on: the user only called, or was asked something.
         self._translated = False  # When Claude was asked.
+        self._translates_for = ""  # What the user spoke then. It need not be what is told.
         self._news = ""  # What to tell between two parts of it.
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
@@ -672,6 +673,9 @@ class Pet(QObject):
             self._end_translation()
             return "", f"\n\n{TRANSLATING[language]}: {ON_OFF[language][False]}"
         if self.live.on:
+            if wish == "on" and language == self._translates_for:
+                return "", ""  # Another language that the user has chosen stays.
+            self._translates_for = language
             if into != self.live.language:
                 self.live.turn_to(into)
             return "", ""
@@ -692,6 +696,7 @@ class Pet(QObject):
     def _start_translating(self, language: str, explains: bool) -> None:
         """Hear and translate at once, but say it only after the answer that is on its way."""
         self._explains, self._hears_the_pc = explains, False
+        self._translates_for = self.ears.language
         self.live.start(language)
         if self.state in ("thinking", "talking"):
             self.live.wait()
@@ -864,7 +869,7 @@ class Pet(QObject):
         problems = " ".join(problem for problem, _ in done if problem)
         if wishes.sleep and not problems:  # Most problems end with a question to the user.
             self._quiet_until = datetime.now() + QUIET
-            if wishes.translate != "on":
+            if wishes.translate in ("", "off"):
                 self._end_translation()
         self._listens_first = translated and (problems or text).endswith(ASKS)
         self._reply(problems or text, "".join(shown for _, shown in done))
@@ -1049,12 +1054,12 @@ class Pet(QObject):
         if self._moment:  # The user asked nothing, so there is nothing to explain.
             self._end_moment()
             return
+        self._listens_first = self.live.on
         if self._searching and self._voice_ready:  # It promised aloud to look it up.
             self._reply(SEARCH_FAILED[self.ears.language], f"\n\n{reason}")
             return
         self._watch(False)
         self._answer, self._memo, self._answer_seconds = reason, "", ANSWER_SECONDS
-        self._listens_first = self.live.on
         self._set_state("talking")
         self._show_only()  # And stay awake, so that the user can simply say it again.
 
@@ -1287,6 +1292,7 @@ class Pet(QObject):
         self._may_look = False  # Also not for the answer that is on its way.
         self._told_not_to_look = self.state != "idle"  # Asleep, there is nothing to say no to.
         if but_translate and self.live.on:
+            self._refresh()
             return
         if self.state in ("open", "translating"):
             self._rest("설정이나 메뉴에서 대화를 멈춤")

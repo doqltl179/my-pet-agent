@@ -2539,10 +2539,32 @@ def test_the_language_can_be_chosen_from_the_start(pet):
     assert Translating(pet).translator.language == "ja" and "실시간 번역: 켜짐" in pet._memo
 
 
+def test_the_chosen_language_stays_until_the_user_speaks_another(pet, live):
+    for heard, language, wish, into in [
+        ("모모야, 일본어로 번역해 줘", "ko", "ja", "ja"),
+        ("모모야, 다른 영상 틀게", "ko", "on", "ja"),
+        ("モモ、この動画も訳して", "ja", "on", "ja"),
+        ("모모야, 이것도 번역해 줘", "ko", "on", "ko"),
+    ]:
+        pet.ears.heard.emit(heard, language)
+        pet.brain.wished.emit("응!", Wishes(translate=wish))
+        live.voice("started", "finished")
+        finish(pet._listen_again)
+        assert live.on and live.translator.language == into
+
+
+@pytest.mark.parametrize("wish", ["on", "ja"])
+def test_it_translates_quietly_when_the_user_wants_both(pet, wish):
+    pet.ears.heard.emit("모모야, 이거 번역해 주고 넌 조용히 있어", "ko")
+    pet.brain.wished.emit("응!", Wishes(translate=wish, sleep=True))
+    assert Translating(pet).on
+
+
 def test_not_to_look_at_the_screen_does_not_stop_it(pet, live, screen):
     pet.ears.heard.emit("모모야, 화면 봐 줘", "ko")
+    assert pet.window._mood == "looking"
     pet._stop_looking.trigger()
-    assert live.on and not watching_sign(pet)
+    assert live.on and not watching_sign(pet) and pet.window._mood == "thinking"
     pet.brain.answered.emit("응!")
     live.voice("started", "finished")
     finish(pet._listen_again)
@@ -2558,6 +2580,16 @@ def test_the_user_need_not_call_again_after_a_failure(pet, live):
     assert pet.state == "open" and not live.on
     pet.ears.heard.emit("뭐 해?", "ko")
     assert pet.brain.asked[-1] == "뭐 해?"
+
+
+def test_the_user_need_not_call_again_after_a_failed_search(pet, live):
+    pet.ears.heard.emit("모모야, 내일 비 와?", "ko")
+    pet.brain.searching.emit("내일 날씨")
+    live.voice("started", "finished")
+    pet.brain.failed.emit("대답하지 못했어.")
+    live.voice("started", "finished")
+    finish(pet._listen_again)
+    assert pet.state == "open" and live.on
 
 
 def test_a_late_answer_does_not_undo_a_stop(pet, live):

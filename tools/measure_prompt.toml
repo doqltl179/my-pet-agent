@@ -90,6 +90,11 @@ sentences = [
 ]
 
 [[cases]]
+expect = "translate"
+translating = true
+sentences = ["모모야, 일본어로 번역해 줘", "モモ、韓国語で訳して"]  # 다른 언어로 이어 감
+
+[[cases]]
 expect = "stop"
 translating = true
 sentences = [
