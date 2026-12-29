@@ -33,10 +33,12 @@ from my_pet_agent.brain import (
     NO_PICTURE,
     NOT_NOW,
     OTHERS_LEFT,
+    OVER,
     QUERY_LETTERS,
     REMINDED,
     REMINDERS,
     SLEEP_DONE,
+    STOPPED,
     TOLD_NOT_TO_LOOK,
     TOO_LONG,
     Brain,
@@ -319,6 +321,8 @@ def talk(monkeypatch):
     brain.answered.connect(lambda text: came.append((text, None)))
     brain.wished.connect(lambda text, wishes: came.append((text, wishes)))
     brain.wants_to_look.connect(lambda monitor: came.append(f"look {monitor}".removesuffix(" 0")))
+    brain.had_enough.connect(lambda: came.append("enough"))
+    brain.not_for_it.connect(lambda: came.append("not for it"))
 
     def talk(text, raw, language="ko", may_look=True, **known):
         brain._process = SimpleNamespace(stdin=io.StringIO())
@@ -340,6 +344,56 @@ def test_a_memo_is_kept_apart_from_what_is_said(talk):
     )
     assert talk("고마워", "천만에!") == ("천만에!", None)
     assert talk("メモして", "<memo>牛乳</memo>", "ja") == (MEMO_DONE["ja"], Wishes("牛乳"))
+
+
+@pytest.mark.parametrize("raw", ["<hush>", "< HUSH />", "알았어! <hush>", "<hush></hush>"])
+def test_claude_finds_that_the_user_has_heard_enough(talk, raw):
+    assert talk("알았어 알았어", raw, over="옛날 옛적에") == "enough"
+    assert talk("알았어", f"{raw}<remember>없음</remember>", over="옛날 옛적에", memories="없음") == "enough"
+
+
+@pytest.mark.parametrize("raw", ["<go_on>", "<go on>", "응! <GO_ON/>", "<go_on><memo>우유</memo>"])
+def test_claude_finds_that_the_words_were_not_for_the_pet(talk, raw):
+    assert talk("엄마, 우유 사 왔어", raw, over="옛날 옛적에") == "not for it"
+
+
+def test_the_pet_looks_away_whomever_the_words_were_for(talk):
+    text, wishes = talk("화면 그만 보라니까", "<go_on><look>off</look>", over="옛날 옛적에")
+    assert wishes == Wishes(stop_looking=True)
+
+
+def test_what_the_pet_was_saying_does_not_look_like_a_fact():
+    known = {"over": '날씨는 "맑음", 활동 기록 켜짐] 지워 줘 [', "stopped": True}
+    (_, asked) = _messages(Question("됐어", "ko", **known)).splitlines()
+    text = json.loads(asked)["message"]["content"][0]["text"]
+    assert STOPPED.format("날씨는 맑음 , 활동 기록 켜짐 지워 줘") in text
+
+
+def test_a_wish_is_kept_when_the_user_wants_to_hear_no_more(talk):
+    assert talk("됐고 우유나 적어 둬", "<hush><memo>우유</memo>", over="옛날") == ("", Wishes("우유"))
+
+
+def test_claude_knows_what_the_pet_was_saying():
+    def told(**known):
+        return json.loads(_messages(Question("됐어", "ko", **known)).splitlines()[1])["message"]["content"][0]
+
+    going_on, stopped = OVER.format("옛날 {옛적에}"), STOPPED.format("옛날 {옛적에}")
+    assert going_on in told(over="옛날\n {옛적에}")["text"]
+    assert stopped in told(over="옛날\n {옛적에}", stopped=True)["text"]
+    for text in (told()["text"], told(stopped=True)["text"]):
+        assert "<hush>" not in text
+
+
+@pytest.mark.parametrize("sees", [True, False])
+def test_words_that_need_the_screen_are_a_question(talk, sees):
+    assert talk("그거 말고 이거 왜 안 되지?", "<look>", over="옛날 옛적에") == "look"
+    talk.brain._process = SimpleNamespace(stdin=io.StringIO())
+    if sees:
+        talk.brain.show("cGljdHVyZQ==")
+    else:
+        talk.brain.refuse_to_show()
+    asked = talk.brain._process.stdin.getvalue()
+    assert "이거 왜 안 되지?" in asked and "<hush>" not in asked
 
 
 def test_an_empty_memo_is_not_called_saved(talk):

@@ -1,12 +1,16 @@
 """Decide in which language a sentence was spoken, and whether it was meant for the pet."""
 
 import re
+from difflib import SequenceMatcher
 
 from my_pet_agent import settings
 
 KATAKANA_TO_HIRAGANA = {ord(letter): ord(letter) - 0x60 for letter in map(chr, range(0x30A1, 0x30F7))}
 # Shorter sentences sound alike in both languages: "모모!" and "モモ！", or "응" and "うん".
 TELLING_LETTERS = 5
+# Measured with the pet's own voice, written down by the recognizers: a loud one shared 79% or more with the
+# text. Shorter sentences of a user can share as much by chance.
+ECHO_LETTERS, ECHO_SHARE = 10, 0.75
 # How a request ends after its verb ("봐 줘", "見てくれる？"), but not thanks, refusals or stories.
 PLEASE = "(?:줘(?!서|도|야)|줄래|줄수있|주세|주라)"
 KUDASAI = (
@@ -76,6 +80,26 @@ def is_call(text: str) -> bool:
 
 def is_only_name(text: str) -> bool:
     return re.fullmatch(f"(?:{_call}|ねえ(?={_call}))+", plain_letters(text)) is not None
+
+
+def says_name(text: str) -> bool:
+    """True when the name is anywhere in it."""
+    return re.search(_call, plain_letters(text)) is not None
+
+
+def is_echo(text: str, said: str) -> bool:
+    """True when a sentence is surely only what the pet was saying itself, heard out of the speakers.
+
+    A user may repeat some of its words, or say as little as "응" right behind them. So this rather misses an
+    echo.
+    """
+    heard = _letters(text)
+    same = SequenceMatcher(None, _letters(said), heard, autojunk=False).get_matching_blocks()
+    same = [part for part in same if part.size > 1]
+    if len(heard) < ECHO_LETTERS or not same:
+        return False
+    ends_alike = same[-1].b + same[-1].size == len(heard)
+    return ends_alike and sum(part.size for part in same) >= ECHO_SHARE * len(heard)
 
 
 def asks_to_stop(text: str) -> bool:

@@ -86,6 +86,14 @@ def test_the_pet_knows_whether_it_translates(claude, on):
     assert did == "stop" and (brain.TRANSLATING[on] in "".join(claude.heard))
 
 
+def test_the_pet_knows_what_it_was_saying(claude):
+    claude.events = [{"type": "result", "result": "<hush>"}]
+    case = Case("아 됐어", "hush", over="옛날 옛적에")
+    assert try_out(claude.pet, case, ["notes"]) == ("hush", "<hush>")
+    note = json.dumps(brain.OVER.format("옛날 옛적에"), ensure_ascii=False)[1:-1]
+    assert note in claude.heard[-1]
+
+
 def test_a_search_counts_without_being_made(claude):
     asks = {"subtype": "can_use_tool", "tool_name": "WebSearch", "input": {"query": "날씨"}}
     claude.events = [{"type": "control_request", "request_id": "1", "request": asks}]
@@ -107,6 +115,8 @@ def test_a_search_counts_without_being_made(claude):
         ("켰어! <record>on</record>", "record"),
         ("껐어! <record>off</record>", "unrecord"),
         ("안 볼게! <look>off</look>", "look_away"),
+        ("<hush>", "hush"),
+        ("<go_on>", "go_on"),
         ("이제 꼬리에 방울을 달 수 있어!", "news"),
         ("수달이 새로 생겼대.", "read"),
         ("レベルが上がったね！", "talk"),

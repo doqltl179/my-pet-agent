@@ -7,8 +7,10 @@ from my_pet_agent.call import (
     answer_to,
     asks_to_stop,
     is_call,
+    is_echo,
     is_japanese,
     is_only_name,
+    says_name,
     spoken_language,
 )
 
@@ -232,6 +234,48 @@ def test_a_long_sentence_does_not_hold_the_pet_up(words):
     began = time.perf_counter()
     assert not asks_to_stop(words * 24 + "왜 이래")
     assert time.perf_counter() - began < 0.5
+
+
+SAID = "옛날 옛적 깊은 산속에 작은 토끼가 살았어. 토끼는 매일 아침 숲을 한 바퀴 돌았대."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "깊은 산속에 작은 토끼가 살았어",
+        "토끼는 매일 아침 수풀 한 바퀴 돌았대",
+        "깁은 산속에 작은 토끼가 살았어",
+    ],
+)
+def test_the_pet_knows_its_own_voice(text):
+    """The last two are written down wrongly, as it happens with the sound of speakers."""
+    assert is_echo(text, SAID)
+    assert not is_echo(text, "")
+
+
+def test_the_pet_knows_its_own_voice_in_japanese():
+    assert is_echo("うさぎは毎朝森を一周していた", "うさぎは毎朝、森を一周していたんだって。")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "작은 토끼가",  # A user can ask that, too.
+        "토끼는 매일 아침 숲을 한 바퀴 그만해",
+        "토끼는 매일 아침 숲을 한 바퀴 돌았대 응",
+        "그 토끼 이름이 뭐야",
+        "엄마 나 밥 이따 먹을게",
+        "멈춰",
+        "",
+    ],
+)
+def test_what_may_be_from_the_user_is_not_taken_for_the_pets_voice(text):
+    assert not is_echo(text, SAID)
+
+
+def test_the_name_is_found_anywhere():
+    assert says_name("나는 모모라고 해!") and says_name("私はモモだよ")
+    assert not says_name("옛날 옛적에") and not says_name("")
 
 
 def test_the_pet_is_told_to_stop_by_its_own_name():
