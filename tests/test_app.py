@@ -1727,10 +1727,17 @@ def test_the_pet_admits_that_it_could_not_switch_remembering(pet, monkeypatch, o
 
 def test_only_one_question_about_remembering_is_open(pet, monkeypatch):
     asked = []
-    monkeypatch.setattr(app, "sure", lambda *_: asked.append(1) or pet._remembering.trigger())
+
+    def sure(*_):
+        asked.append(1)
+        pet._remembering.trigger()  # The menu can still be opened.
+        return True
+
+    monkeypatch.setattr(app, "sure", sure)
     pet._remembering.trigger()
     assert asked == [1]
     assert pet._remembering.isEnabled()
+    assert pet._remembering.isChecked() and settings.is_on("remember")
 
 
 def test_the_pet_still_remembers_after_a_restart(pet):
