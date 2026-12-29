@@ -7,6 +7,7 @@ import contextlib
 import ctypes
 import os
 import threading
+import traceback
 from collections.abc import Callable
 from concurrent.futures import Future
 from ctypes import wintypes
@@ -122,9 +123,12 @@ def _pass_on(put: Callable[[np.ndarray], None], rate: int, stopped: threading.Ev
     try:
         _fetch(put, rate, stopped, started)
     except Exception as error:
+        # The error must not live on with its traceback: that keeps the Windows objects of `_fetch`, and they
+        # have to be gone before the end.
         if started.done():  # Nothing more comes, and whoever listens notices that.
-            raise
-        started.set_exception(error.with_traceback(None))  # It would keep the objects of `_fetch`.
+            traceback.print_exc()
+        else:
+            started.set_exception(error.with_traceback(None))
     finally:
         ole32.CoUninitialize()
 
@@ -141,14 +145,16 @@ def _fetch(put: Callable[[np.ndarray], None], rate: int, stopped: threading.Even
         started.set_result(None)
         # Sound that is fetched too late is lost, and other programs may keep the processor busy.
         kernel32.SetThreadPriority(wintypes.HANDLE(kernel32.GetCurrentThread()), ABOVE_NORMAL)
-        while not stopped.is_set():
-            kernel32.WaitForSingleObject(came, LOOK_AGAIN_MS)
-            pieces = []
-            while sound.get(5, gives=wintypes.UINT):
-                pieces.append(_next_piece(sound))
-            if pieces:
-                put(np.concatenate(pieces))
-        client.call(11)
+        try:
+            while not stopped.is_set():
+                kernel32.WaitForSingleObject(came, LOOK_AGAIN_MS)
+                pieces = []
+                while sound.get(5, gives=wintypes.UINT):
+                    pieces.append(_next_piece(sound))
+                if pieces:
+                    put(np.concatenate(pieces))
+        finally:
+            client.call(11)
     finally:
         kernel32.CloseHandle(came)
 
