@@ -15,11 +15,13 @@ KUDASAI = (
 )
 
 
-_KOREAN_STOP = (
-    "(?:이제|실시간|[번통]역(?:하는거|[을은])?|잠깐만?|좀|야)*"
-    "(?:멈[춰추]어?|그만(?:[번통]역|말)?|중지|정지|스톱|스탑|[번통]역[을은]?(?:꺼|끝|됐어|안해도돼))"
-    "좀?(?:하자|할래|하고|해|둬)?(?:봐|줘|줄래|주세요|라|요)?"
+# A request to stop has only these words in any order, and one that means it. No word may be readable as two
+# others: a long sentence would then take forever, and the whole pet would stand still.
+_KOREAN_WORDS = (
+    "(?:이제|실시간|[번통]역(?:하는거|[을은])?|잠깐만?|좀|야|말|멈[춰추]어?(?:봐|도돼)?|그만|중지|정지|스[톱탑]"
+    "|꺼|끝|됐어|안해도돼|하자|할래|하고|해(?:봐|도돼)?|둬|줘|줄래|주세요|라|요)+"
 )
+_KOREAN_STOP = "멈[춰추]|그만|중지|정지|스[톱탑]|[번통]역.*(?:꺼|끝|됐어|안해도돼)"
 _JAPANESE_STOP = (
     "(?:もう|翻訳|通訳|を|は|ちょっと)*"
     "(?:(?:[止と]め|[止と]まっ|やめ|辞め|すとっぷ)(?:して|て|よう|ろ)?|(?<=翻訳|通訳)(?:終わり|おわり|いい))"
@@ -79,7 +81,9 @@ def is_only_name(text: str) -> bool:
 def asks_to_stop(text: str) -> bool:
     """True when somebody only says "stop" or "stop translating". Everything else is not about this."""
     letters = after_the_call(re.sub(f"{_call}$", "", plain_letters(text)))
-    return re.fullmatch(f"(?:{_KOREAN_STOP})+|(?:{_JAPANESE_STOP})+", letters) is not None
+    if re.fullmatch(_KOREAN_WORDS, letters):
+        return re.search(_KOREAN_STOP, letters) is not None
+    return re.fullmatch(f"(?:{_JAPANESE_STOP})+", letters) is not None
 
 
 def after_the_call(text: str) -> str:

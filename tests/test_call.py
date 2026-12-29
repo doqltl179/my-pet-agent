@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from my_pet_agent.call import (
@@ -167,6 +169,12 @@ def test_the_rest_of_a_sentence_after_the_call(text, rest):
         "잠깐만 멈춰 봐",
         "그만 번역해",
         "그만 좀 해",
+        "그만 말해 줘",
+        "이제 그만해도 돼",
+        "번역 좀 꺼 줘",
+        "번역 이제 꺼 줘",
+        "번역은 이제 됐어",
+        "번역 이제 안 해도 돼",
         "스톱",
         "止めて",
         "とめてよ",
@@ -194,6 +202,12 @@ def test_somebody_asks_to_stop(text):
         "번역을",
         "번역해 봐",
         "번역하는 거 좋아",
+        "번역 좀 해 줘",
+        "이제 됐어",
+        "잠깐만",
+        "이제 그만 봐",
+        "그만 좀 봐",
+        "그만큼",
         "안 멈춰",
         "멈추지 마",
         "차가 멈췄어",
@@ -209,6 +223,15 @@ def test_somebody_asks_to_stop(text):
 def test_somebody_does_not_ask_to_stop(text):
     """The microphone hears more than orders, and live translation has to go on."""
     assert not asks_to_stop(text)
+
+
+@pytest.mark.parametrize(
+    "words", ["그만 좀 ", "그만 번역 ", "번역 좀 멈춰 봐 ", "もう翻訳を止めて", "止めていいよね"]
+)
+def test_a_long_sentence_does_not_hold_the_pet_up(words):
+    began = time.perf_counter()
+    assert not asks_to_stop(words * 24 + "왜 이래")
+    assert time.perf_counter() - began < 0.5
 
 
 def test_the_pet_is_told_to_stop_by_its_own_name():
