@@ -3,6 +3,7 @@
 Both functions run in a process of their own (see worker.py) and report `(name, value)` events.
 """
 
+import itertools
 import multiprocessing
 import os
 import queue
@@ -16,6 +17,9 @@ STEPS_AT_ONCE = 4  # About a third of a second of speech; the first piece decide
 # Each layer of the sound decoder looks back 72 steps. With too few steps the pieces crackle at the joins:
 # 25 did and 100 did not, measured with the real model, which the tests do not run.
 EARLIER_STEPS = 100
+# The model stops right after the last sound, and the speaker drops up to 30 ms when it closes. A wireless
+# headset may drop more. So a third of a second of silence follows every answer.
+QUIET_STEPS = 4
 STEPS_PER_LETTER = 6  # Korean needs about 2.5 model steps per syllable; more than this is a runaway clip.
 
 START_SECONDS = 1.0  # An answer stays as loud as its first second of speech.
@@ -43,7 +47,6 @@ def speak(commands, events, wav: str, wav_text: str) -> None:
         events.put(("ready", None))
         while (text := commands.get()) is not None:
             _play(_even(_say(model, text, wav, wav_text)), events)
-            events.put(("finished", None))
     except Exception as error:
         traceback.print_exc()
         events.put(("failed", _explain(error)))
@@ -128,12 +131,15 @@ def _say(model, text: str, wav: str, wav_text: str):
 
 
 def _sound(decode, clip, pieces):
-    """Turn each piece of codes into the sound that follows the pieces before it, starting after `clip`."""
+    """Turn each piece of codes into the sound that follows the pieces before it, starting after `clip`.
+
+    The library puts half a second of silence after the clip. Its codes also let the last sound fade.
+    """
     import numpy as np
     import torch
 
     codes = clip
-    for piece in pieces:
+    for piece in itertools.chain(pieces, [clip[-QUIET_STEPS:]]):
         codes = torch.cat([codes.to(piece.device), piece])[-(EARLIER_STEPS + len(piece)) :]
         with torch.inference_mode():
             sounds, rate = decode({"audio_codes": codes.unsqueeze(0)})
@@ -198,6 +204,8 @@ def _play(chunks, events) -> None:
                         speaker.write(part.reshape(-1, 1))
                         events.put(("level", min(1.0, float(np.sqrt(np.mean(part**2))) * 6)))
                     chunk, _ = waiting.get()
+                if not problems:
+                    events.put(("finished", None))  # Only silence is left, and the user may answer already.
         except Exception as error:
             problems.append(error)
 
@@ -206,6 +214,8 @@ def _play(chunks, events) -> None:
     try:
         for chunk, rate in chunks:
             waiting.put((chunk, rate))
+    except Exception as error:
+        problems.append(error)
     finally:
         waiting.put((None, 0))
         player.join()

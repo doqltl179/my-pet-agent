@@ -1,7 +1,9 @@
 import queue
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import sounddevice
 import torch
 
 from my_pet_agent import voice
@@ -20,11 +22,12 @@ def decode(request):
 def test_pieces_fit_together_like_one_sound():
     clip = torch.arange(1, 114).reshape(-1, 1)
     speech = torch.arange(200, 310).reshape(-1, 1)
-    whole, _ = decode({"audio_codes": torch.cat([clip, speech]).unsqueeze(0)})
+    silence = clip[-voice.QUIET_STEPS :]  # The end of the clip is silent.
+    whole, _ = decode({"audio_codes": torch.cat([clip, speech, silence]).unsqueeze(0)})
 
     pieces = [sound for sound, _ in voice._sound(decode, clip, speech.split(voice.STEPS_AT_ONCE))]
 
-    assert [len(piece) for piece in pieces] == [40] * 27 + [20]
+    assert [len(piece) for piece in pieces] == [40] * 27 + [20] + [40]
     np.testing.assert_array_equal(np.concatenate(pieces), whole[0][len(clip) * SAMPLES :])
 
 
@@ -118,6 +121,48 @@ def test_a_tiny_last_piece_is_fine(samples):
     np.testing.assert_allclose(sound, last)
 
 
+@pytest.fixture
+def speaker(monkeypatch):
+    """What was written, and at the end the events the pet knew of when the speaker closed."""
+    happened = []
+
+    class Speaker:
+        def __init__(self, **_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def write(self, part):
+            happened.append(len(part))
+
+        def __exit__(self, *_):
+            happened.append([events.get_nowait()[0] for _ in range(events.qsize())])
+
+    events = queue.Queue()
+    monkeypatch.setattr(sounddevice, "OutputStream", Speaker)
+    return SimpleNamespace(events=events, happened=happened)
+
+
+def test_the_end_of_an_answer_is_told_once_when_all_of_it_is_on_its_way(speaker):
+    voice._play(iter(talk(0.1)), speaker.events)
+    assert sum(speaker.happened[:-1]) == RATE
+    told = speaker.happened[-1]  # Closing takes time, and the user may answer.
+    assert told[-2:] == ["level", "finished"]
+    assert told.count("finished") == 1
+    assert speaker.events.empty()
+
+
+def test_an_answer_that_breaks_off_is_not_finished(speaker):
+    def broken():
+        yield talk(0.1)[0]
+        raise MemoryError("그래픽 메모리 부족")
+
+    with pytest.raises(MemoryError):
+        voice._play(broken(), speaker.events)
+    assert "finished" not in speaker.happened[-1]  # The pet shows the whole answer when it hears "failed".
+
+
 def test_every_answer_is_evened_from_the_start(monkeypatch):
     commands, events, played = queue.Queue(), queue.Queue(), []
     monkeypatch.setattr(voice, "_load", lambda *_: None)
@@ -127,6 +172,6 @@ def test_every_answer_is_evened_from_the_start(monkeypatch):
         commands.put(text)
     voice.speak(commands, events, "clip.wav", "말")
     first, second = (np.concatenate(chunks) for chunks in played)
-    assert [events.get_nowait()[0] for _ in range(events.qsize())] == ["ready", "finished", "finished"]
+    assert [events.get_nowait()[0] for _ in range(events.qsize())] == ["ready"]
     np.testing.assert_array_equal(first, second)
     np.testing.assert_array_equal(first, evened(talk(0.3, 0.2, 0.1))[1])
