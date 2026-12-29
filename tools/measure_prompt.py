@@ -36,12 +36,16 @@ KINDS = {
     "search": "웹에서 찾아보려 함",
     "memo": "메모를 남김",
     "remind": "알림을 맞춤",
+    "translate": "실시간 번역을 켬",
+    "stop": "실시간 번역을 끔",
     "news": "자기에게 바뀐 점을 말함",
     "talk": "대답만 함",
     "other": "그 밖의 일을 함",
     "nothing": "아무 말도 하지 않음",
 }
-WISH = re.compile(r"<\s*(memo|메모|メモ|remind|unremind|record|sleep)", re.IGNORECASE)
+WISH = re.compile(
+    r"<\s*(memo|메모|メモ|remind|unremind|record|sleep|translate(?:\s*>\s*off)?)", re.IGNORECASE
+)
 
 # The pet tells two or three of its newest changes, so these, put on top of the real ones, show that it talks
 # about itself. Words of the real ones would have to be chosen again whenever the list grows.
@@ -88,9 +92,11 @@ class Case:
     expect: str
     monitors: int = 1
     picture: bool = False  # Goes along with the sentence, because the pet is looking already.
+    translating: bool = False  # What the PC plays, already.
 
     def group(self) -> str:
         along = ", 화면을 보는 중" if self.picture else ""
+        along += ", 번역하는 중" if self.translating else ""
         return KINDS[self.expect] + along + (", 모니터 두 대" if self.monitors > 1 else "")
 
 
@@ -204,6 +210,8 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
 
     language = "ja" if pet.call.is_japanese(case.sentence) else "ko"
     first = showing(0 if case.picture else None)
+    if case.translating:  # An older pet, to compare with, does not know this word.
+        first["translating"] = True
     question = pet.brain.Question(case.sentence, language, reminders=pet.reminders, **first)
     while True:
         chat.stdin.write(pet.brain._messages(question))
@@ -248,6 +256,7 @@ def _reply(chat: subprocess.Popen) -> str | None:
 
 def kind_of(said: str, with_picture: bool) -> str:
     wishes = {wish.lower().replace("메모", "memo").replace("メモ", "memo") for wish in WISH.findall(said)}
+    wishes = {"stop" if wish.endswith("off") else wish for wish in wishes}
     if wishes:
         (wish, *more) = wishes
         return wish if wish in KINDS and not more else "other"

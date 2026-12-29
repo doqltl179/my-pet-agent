@@ -79,6 +79,13 @@ def test_the_first_reply_counts_when_the_pet_should_look(claude):
     assert try_out(claude.pet, Case("고마워", "talk"), ["notes"]) == ("look", "<look>")
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_the_pet_knows_whether_it_translates(claude, on):
+    claude.events = [{"type": "result", "result": "응! <translate>off</translate>"}]
+    did, _ = try_out(claude.pet, Case("모모야, 이제 됐어", "stop", translating=on), ["notes"])
+    assert did == "stop" and (brain.TRANSLATING[on] in "".join(claude.heard))
+
+
 def test_a_search_counts_without_being_made(claude):
     asks = {"subtype": "can_use_tool", "tool_name": "WebSearch", "input": {"query": "날씨"}}
     claude.events = [{"type": "control_request", "request_id": "1", "request": asks}]
@@ -94,6 +101,9 @@ def test_a_search_counts_without_being_made(claude):
         ('알려 줄게! <remind>{"when": "+10m"}</remind>', "remind"),
         ("<memo>우유</memo><remind>{}</remind>", "other"),
         ("잘 자! <sleep>", "other"),
+        ("응! <translate>on</translate>", "translate"),
+        ("응! <translate>", "translate"),
+        ("그만할게! <translate> off </translate>", "stop"),
         ("이제 꼬리에 방울을 달 수 있어!", "news"),
         ("수달이 새로 생겼대.", "read"),
         ("レベルが上がったね！", "talk"),
