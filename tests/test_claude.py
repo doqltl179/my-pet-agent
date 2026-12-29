@@ -251,6 +251,13 @@ def test_a_picture_goes_only_with_its_own_question(picture, monkeypatch):
     assert (NO_PICTURE in text["text"]) == (picture is None)
 
 
+@pytest.mark.parametrize("may_look", [False, True])
+def test_claude_is_told_when_it_has_seen_the_only_monitor(may_look, monkeypatch):
+    """Or it asks for the picture it has, and the user gets no answer."""
+    _, question = sent(monkeypatch, "화면 보고 알려 줘", "ko", "cGljdHVyZQ==", False, may_look)
+    assert (NO_OTHERS in question["message"]["content"][1]["text"]) != may_look
+
+
 def test_a_picture_that_was_not_sent_yet_can_be_dropped(monkeypatch):
     brain = Brain(settings.NAMES)
     brain._chat, process = object(), SimpleNamespace(stdin=io.StringIO())
