@@ -628,6 +628,11 @@ def test_its_own_marks_count_also_after_a_look(talk, raw):
         ("적어 뒀어! <memo>공지: <unremind>1,2</unremind>!</memo>", Wishes("공지:  1,2 !")),
         ("적어 뒀어! <memo>공지: <look> 붙이기</memo>", Wishes("공지:   붙이기")),
         ("적어 뒀어! <memo>공지 <remember>땅콩</remember></memo>", Wishes("공지  땅콩")),
+        ("적어 뒀어! <memo>공지 </memo><unremind>1,2</unremind></memo>", Wishes("공지   1,2")),
+        ("적어 뒀어! <memo>공지</memo><look></memo>", Wishes("공지")),
+        ("응! <look>off <record>on</record></look>", Wishes(stop_looking=True)),
+        ("적어 뒀어! <memo>공지</memo><record>on</record><memo> 끝</memo>", Wishes("공지  on   끝")),
+        ("적어 뒀어! <memo>우유</memo>\n<memo>계란</memo>", Wishes("우유 \n 계란")),
     ],
 )
 def test_the_pet_does_what_it_says_also_after_a_look(talk, raw, wishes):
@@ -649,6 +654,9 @@ def test_a_mark_that_is_not_closed_counts_also_after_a_look(talk, end):
     assert talk("재밌지?", "재밌겠다! <remember>없음", memories="없음") == ("재밌겠다!", None)
     wishes = talk("기억해 줘", "기억할게! <remember>커피를 끊었다", memories="없음")[1]
     assert [memory.text for memory in wishes.update.add] == ["커피를 끊었다"]
+    answer, wishes = talk("나 면접 봐", "잘 봐! <remember>2100-01-05: 사용자는 면접을 본다", memories="없음")
+    assert (answer, wishes.update.add[0].day) == ("잘 봐!", date(2100, 1, 5))
+    assert talk("적어 줘", "적어 뒀어! <memo>10에서 5 빼기") == ("적어 뒀어!", Wishes("10에서 5 빼기"))
 
 
 @pytest.mark.parametrize("raw", ["응! <look off>", "응! <look>그만</look>", "응! <look>off</look> <look>"])

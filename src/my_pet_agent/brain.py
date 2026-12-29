@@ -88,9 +88,14 @@ _SAME = r"(?(memo)(?:memo|메모|メモ)|(?(fact)(?:remember|forget)|(?P=name)))
 MARK = re.compile(
     rf"<[\s/]*(?P<name>{MARK_NAMES})(?![a-z])[^<>]*>"
     rf"(?:(?:(?!<\s*{_SAME}).)*?(?P<end><\s*/\s*{_SAME}\s*>)"
-    r"|\s*(?:(?:on|off|ko|ja)(?![a-z])|없음|なし|\{[^<{}]*\}?|\d[\d,\s]*(?:번(?:\s*모니터)?)?)"
+    r"|\s*(?:없음|なし)|(?(memo)(?!)|(?(fact)(?!)"
+    r"|\s*(?:(?:on|off|ko|ja)(?![a-z])|\{[^<{}]*\}?|\d[\d,\s]*(?:번(?:\s*모니터)?)?)))"
     rf"|(?P<open>(?(memo)|(?(fact)|(?!)))(?:(?!{MARK_TAG.pattern}).)*))?",
     re.IGNORECASE | re.DOTALL,
+)
+# From the first memo to the end of the last: a copied text may have "</memo>" in it.
+ALL_MEMOS = re.compile(
+    r"(<\s*(?:memo|메모|メモ)\s*>)(.*)(<\s*/\s*(?:memo|메모|メモ)\s*>)", re.IGNORECASE | re.DOTALL
 )
 # These only end something, so the pet must never say that it did while it did not.
 ENDS = re.compile(r"<\s*(?:record|translate|look)\s*>\s*off", re.IGNORECASE)
@@ -594,6 +599,8 @@ class Brain(QObject):
 
 def own_marks_only(text: str) -> str:
     """Without the marks that Claude only reads out from the screen or the web, quoted or in a sentence."""
+
+    text = ALL_MEMOS.sub(lambda memos: memos[1] + MARK_TAG.sub(" ", memos[2]) + memos[3], text)
 
     def blank(mark: re.Match) -> str:
         said = mark["open"] or ""
