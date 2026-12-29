@@ -274,12 +274,12 @@ class Pet(QObject):
         self.settings.graphics_needed.connect(self._stop_voice)
 
         self.menu = QMenu()
+        self._stop_saying = self.menu.addAction("그만 말하기", self._stop_talking)  # First: it is urgent.
+        self._stop_saying.setEnabled(False)
         self.menu.addAction("설정", self._open_settings)
         self._listening = self.menu.addAction("듣기", self._toggle_listening)
         self._listening.setCheckable(True)
         self._listening.setChecked(True)
-        self._stop_saying = self.menu.addAction("그만 말하기", self._stop_talking)
-        self._stop_saying.setEnabled(False)
         self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
         self._stop_looking.setEnabled(False)
         self.menu.addAction("메모 보기", self._show_memos)
@@ -298,7 +298,7 @@ class Pet(QObject):
         self.menu.addSeparator()
         self.menu.addAction("종료", QApplication.quit)
         self.window.menu_wanted.connect(lambda at: self.menu.popup(at))
-        self.window.clicked.connect(self._stop_talking)
+        self.window.clicked.connect(self._stop_saying.trigger)  # Nothing happens while that is disabled.
         self.tray = QSystemTrayIcon(self._icon())
         self._show_signs()
         self.tray.setContextMenu(self.menu)
@@ -765,7 +765,7 @@ class Pet(QObject):
         self._talk_on.stop()
         self._answer, self._memo, self._answer_seconds = text, memo, seconds
         self._set_state("talking")
-        if self._voice_ready and aloud:
+        if text and self._voice_ready and aloud:  # No text would only stop the voice.
             self._say(text)
         else:
             self._show_only()
@@ -779,12 +779,15 @@ class Pet(QObject):
 
         What it did is done, so the bubble still tells that.
         """
-        if self.state != "talking":
-            return
+        self._stop_saying.setEnabled(False)
         self._answer, self._memo, self._answer_seconds = "", self._memo.strip(), 0
-        self.bubble.say(self._memo, reading_seconds(self._memo), aloud=True)
+        self._read_until = 0.0
+        reading = reading_seconds(self._memo)
+        self.bubble.say(self._memo, reading, aloud=self._unsaid > 0)
         if self._unsaid:
-            self.voice.send(HUSH)
+            self.voice.send(HUSH)  # The rest happens when the voice has finished.
+        else:
+            self._listen_after(reading)
 
     def _show_only(self) -> None:
         self.window.set_mouth(0)
@@ -818,7 +821,8 @@ class Pet(QObject):
             if self.state != "talking" or self._unsaid:  # "찾아볼게!" ended, and the answer comes next.
                 return
             shown = self._answer + self._memo
-            reading = reading_seconds(shown) if self._memo else 0  # The voice did not read the memo.
+            # The voice did not read the memo. After a stop from the menu a screen reader may talk, too.
+            reading = reading_seconds(shown) if self._memo or not self._answer else 0
             if self.bubble.text == shown:
                 self.bubble.say(shown, max(reading, self._answer_seconds), aloud=True)
                 if self._memo:

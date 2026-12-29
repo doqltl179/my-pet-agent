@@ -946,6 +946,39 @@ def test_stopping_still_shows_what_the_pet_did(pet, voice):
     assert pet.state == "open"
 
 
+@pytest.mark.parametrize("voice", [True, False])
+@pytest.mark.parametrize("memo", ["", "우유"])
+def test_after_stopping_a_screen_reader_only_tells_what_the_pet_did(pet, monkeypatch, voice, memo):
+    told = []
+    if not voice:
+        pet.voice.event.emit("failed", "")
+    pet.ears.heard.emit("모모야, 우유 값 찾아서 적어 줘", "ko")
+    monkeypatch.setattr(app, "screen_reader_running", lambda: True)
+    pet.brain.searching.emit("우유 값 " * 20)
+    if voice:
+        pet.voice.event.emit("finished", None)
+    pet.brain.wished.emit("우유는 말이지… " * 30, Wishes(memo))
+    for module in (app, pet_window):
+        monkeypatch.setattr(module, "announce", lambda _, text: told.append(text))
+    choose(pet)
+    if voice:
+        pet.voice.event.emit("finished", None)
+    left = f"메모: {memo}" if memo else ""
+    assert told == [left] * bool(memo)
+    assert pet._listen_again.interval() == app.reading_seconds(left) * 1000
+    assert not pet._stop_saying.isEnabled()
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
+def test_a_reply_without_words_is_not_taken_for_a_stop(pet):
+    pet._reply("", "\n\n알림: 약 먹기")
+    assert pet.voice.said == []
+    assert pet.bubble.isVisible()
+    finish(pet._listen_again)
+    assert pet.state == "open"
+
+
 def test_a_search_without_a_voice_is_only_shown(pet, monkeypatch):
     said = []
     monkeypatch.setattr(pet_window, "announce", lambda _, text: said.append(text))
