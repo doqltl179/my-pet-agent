@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import io
 import json
 import os
@@ -20,6 +21,7 @@ from my_pet_agent.brain import (
     ENOUGH,
     FIRST_WORDS,
     HOW_TO_SAY,
+    KEEP_LEARNING,
     LOOKUPS,
     MEMO_DONE,
     MEMO_EMPTY,
@@ -40,7 +42,7 @@ from my_pet_agent.brain import (
     speakable,
 )
 from my_pet_agent.claude_code import subscription_only
-from my_pet_agent.memories import OFF, Memory, Update
+from my_pet_agent.memories import Memory, Update
 from my_pet_agent.reminders import Plan
 
 
@@ -425,9 +427,9 @@ def searcher(monkeypatch):
         self._process.stdin = io.StringIO()
         return [json.loads(line) for line in lines]
 
-    def ask(text):
+    def ask(text, **known):
         brain._process = SimpleNamespace(stdin=io.StringIO())
-        brain.ask(Question(text, "ko"))
+        brain.ask(Question(text, "ko", **known))
         told()
 
     def use(tool="WebSearch", **asked):
@@ -693,15 +695,39 @@ def test_claude_is_told_the_memories_only_when_they_changed(talk):
         ]
         return re.findall(rf"{MEMORIES}: ([^,]*)", text)
 
-    assert [told(known) for known in ("없음", "없음", "1번 차", "1번 차", OFF)] == [
+    assert [told(known) for known in ("없음", "없음", "1번 차", "1번 차", "")] == [
         ["없음"],
         [],
         ["1번 차"],
         [],
-        [OFF],
+        [],
     ]
     told("1번 차", "잊었어! <forget>9</forget>")  # It thinks so, but there is no such number.
     assert told("1번 차") == ["1번 차"]
+
+
+def test_claude_is_reminded_to_remember_every_time_while_that_is_on(talk):
+    def reminded(memories):
+        talk("안녕", "응!", memories=memories)
+        return (
+            KEEP_LEARNING
+            in json.loads(talk.brain._process.stdin.getvalue().splitlines()[1])["message"]["content"][0][
+                "text"
+            ]
+        )
+
+    assert [reminded(known) for known in ("없음", "없음", "1번 차", "1번 차", "")] == [True] * 4 + [False]
+
+
+def test_claude_hears_how_to_remember_only_while_that_is_on():
+    brain = Brain(settings.NAMES)
+    off = brain._prompt
+    brain.remember(True)
+    assert ("<remember>" in off, "<remember>" in brain._prompt) == (False, True)
+    brain.rename({"ko": "콩이", "ja": "コンイ"})
+    assert "<remember>" in brain._prompt
+    brain.remember(False)
+    assert "콩이" in brain._prompt and "<remember>" not in brain._prompt
 
 
 COFFEE = "<remember>커피를 끊었다</remember>"
@@ -711,7 +737,10 @@ def test_what_claude_learned_comes_apart_from_the_answer(talk):
     update = Update([Memory("커피를 끊었다", date.today())], {2})
     came = talk("나 커피 끊었어", f"대단해! <forget>2</forget>{COFFEE}", memories="2번 커피를 좋아한다")
     assert came == ("대단해!", Wishes(update=update))
-    assert talk("나 커피 끊었어", COFFEE) == (DONE["ko"], Wishes(update=Update(update.add)))
+    assert talk("나 커피 끊었어", COFFEE, memories="없음") == (DONE["ko"], Wishes(update=Update(update.add)))
+    nothing = "<remember>없음</remember>"
+    assert talk("고마워", f"천만에! {nothing}", memories="없음") == ("천만에!", None)
+    assert talk("고마워", f"기억할 건 없네! {nothing}") == ("기억할 건 없네!", None)
 
 
 @pytest.mark.parametrize(
@@ -724,7 +753,7 @@ def test_what_claude_learned_comes_apart_from_the_answer(talk):
     ],
 )
 def test_nothing_is_kept_while_remembering_is_off(talk, heard, answer, problem):
-    _, wishes = talk(heard, f"{answer} {COFFEE}", memories=OFF)
+    _, wishes = talk(heard, f"{answer} {COFFEE}")
     assert (wishes and wishes.update.problem) == problem
 
 
@@ -732,6 +761,7 @@ def test_nothing_is_kept_while_remembering_is_off(talk, heard, answer, problem):
 def test_what_others_wrote_is_no_memory(talk, tag):
     brain = talk.brain
     brain._read_others = True  # A screen or a web page, earlier in this conversation.
+    talk = functools.partial(talk, memories="1번 차를 좋아한다")
     assert talk("이 사람 누구야?", f"커피 끊은 사람이야. {tag}") == ("커피 끊은 사람이야.", None)
     assert talk("이 사람 누구야?", f"기억할게! {tag}")[1].update.problem == "unsure"
     assert talk("나 커피 끊은 거 기억해 줘", f"응! {tag}")[1].update.problem == ""
@@ -742,7 +772,7 @@ def test_what_was_found_is_no_memory(searcher, heard, problem):
     came = []
     searcher.answered.connect(lambda text: came.append(None))
     searcher.wished.connect(lambda text, wishes: came.append(wishes.update.problem))
-    searcher.try_to_ask(heard)
+    searcher.try_to_ask(heard, memories="없음")
     searcher.use(query="사람")
     searcher._on_replied(searcher._chat, f"커피를 끊었대. {COFFEE}")
     assert came == [problem]

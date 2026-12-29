@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 from my_pet_agent import app, claude_code, pet_window, settings
 from my_pet_agent.brain import Wishes
 from my_pet_agent.call import is_call
-from my_pet_agent.memories import OFF, Memory, Update
+from my_pet_agent.memories import Memory, Update
 from my_pet_agent.reminders import Plan, Reminder, describe
 from my_pet_agent.watcher import FREE, Moment
 
@@ -61,6 +61,7 @@ class FakeBrain(QObject):
         self.may_look = []
         self.reminders = []
         self.memories = []
+        self.remembers = None
         self.first = []
         self.recording = []
         self.shown = []
@@ -69,6 +70,9 @@ class FakeBrain(QObject):
 
     def rename(self, names):
         self.names = names
+
+    def remember(self, on):
+        self.remembers = on
 
     def start(self):
         self.started += 1
@@ -1660,14 +1664,17 @@ def test_nothing_is_remembered_until_the_user_agrees(pet, monkeypatch):
     pet.memories.apply(learn("차를 좋아한다").update)  # From before it was turned off.
     off = app.MEMORY_PROBLEMS["off"]["ko"]
     assert say(pet, "모모, 나 커피 끊었어. 기억해 줘", learn("커피를 끊었다")) == (off, "")
-    assert pet.brain.memories == [OFF]
+    assert pet.brain.memories == [""]
+    assert pet.brain.remembers is False
     assert len(pet.memories.all()) == 1
 
 
 def test_the_pet_remembers_and_shows_what(pet):
+    conversations = pet.brain.started
     pet._remembering.trigger()
     assert settings.is_on("remember")
     assert pet.bubble.text == app.REMEMBERING
+    assert (pet.brain.remembers, pet.brain.started) == (True, conversations + 1)  # Only a new one learns.
     said = say(pet, "모모, 나 요즘 수채화 배워", learn("수채화를 배운다"))
     assert said == ("응!", "기억: 수채화를 배운다")
     changed = learn("수채화를 그만뒀다", remove=[1])
@@ -1688,6 +1695,7 @@ def test_remembering_ends_at_once(pet, monkeypatch):
     pet.voice.event.emit("finished", None)
     finish(pet._listen_again)
     assert pet.brain.started == conversations + 1  # The next conversation knows nothing about the user.
+    assert pet.brain.remembers is False
     assert not settings.is_on("remember")
     assert len(pet.memories.all()) == 1  # Only the user removes them.
 
@@ -1713,6 +1721,7 @@ def test_the_pet_admits_that_it_could_not_switch_remembering(pet, monkeypatch, o
     monkeypatch.setattr(app.settings, "turn", lambda *_: (_ for _ in ()).throw(OSError(13, "읽기 전용")))
     pet._remembering.trigger()
     assert not pet._remembering.isChecked()
+    assert pet.brain.remembers is False
     assert pet.bubble.text == f"{app.NOT_TURNED_ON if on else app.NOT_TURNED_OFF} 읽기 전용"
 
 
@@ -1729,6 +1738,7 @@ def test_the_pet_still_remembers_after_a_restart(pet):
     pet.memories.apply(learn("수채화를 배운다").update)
     again = app.Pet()
     assert again._remembering.isChecked()
+    assert again.brain.remembers is True
     assert again.memories.all() == pet.memories.all()
     again.close()
 

@@ -16,7 +16,7 @@ from my_pet_agent import activity, eyes, memos, models, settings
 from my_pet_agent.brain import Brain, Question, Wishes
 from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
 from my_pet_agent.ears import Ears
-from my_pet_agent.memories import OFF, Memories, Update
+from my_pet_agent.memories import Memories, Update
 from my_pet_agent.memories import describe as describe_memory
 from my_pet_agent.memories_window import MemoriesWindow
 from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, screen_reader_running, sure
@@ -282,6 +282,7 @@ class Pet(QObject):
         self._remembering = memory.addAction("기억하기", self._toggle_remembering)
         self._remembering.setCheckable(True)
         self._remembering.setChecked(settings.is_on("remember"))
+        self.brain.remember(self._remembering.isChecked())
         memory.addAction("기억 보기", lambda: _open(self.memory_list))
         records = self.menu.addMenu("활동 기록")
         self._recording = records.addAction("기록하기", self._toggle_recording)
@@ -513,7 +514,7 @@ class Pet(QObject):
         may_look = self._may_look and self._sees_more()
         known = {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
         known["recording"] = self.watcher.recording
-        known["memories"] = self.memories.for_claude() if self._remembering.isChecked() else OFF
+        known["memories"] = self.memories.for_claude() if self._remembering.isChecked() else ""
         known["monitors"] = eyes.for_claude(self._monitor if picture else None)
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look, **known))
         self._new_topic = False
@@ -901,14 +902,14 @@ class Pet(QObject):
             if not agreed:
                 self._remembering.setChecked(False)
                 return
-        else:
-            self._start_over()  # Claude still knows them.
         news = REMEMBERING if on else NOT_REMEMBERING
         try:
             settings.turn("remember", on)
         except OSError as problem:
             self._remembering.setChecked(False)
             news = f"{NOT_TURNED_ON if on else NOT_TURNED_OFF} {problem.strerror or problem}"
+        self.brain.remember(self._remembering.isChecked())
+        self._start_over()  # Claude still knows them, or not yet what to do with them.
         self._tell(news)
 
     def _toggle_recording(self) -> None:

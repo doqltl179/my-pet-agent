@@ -12,11 +12,13 @@ LETTERS = 80
 MOST = 50  # All of them go to Claude with every conversation.
 OVER = timedelta(days=14)  # So long after its day, something that was coming up is forgotten.
 OLD = timedelta(days=60)  # "These days" may not be true any more.
-OFF = "꺼짐"  # Instead of the list for Claude.
 REMEMBER = re.compile(r"<remember[^<>]*>(.*?)(?:</remember>|$)", re.DOTALL | re.IGNORECASE)
 FORGET = re.compile(r"<forget[^<>]*>(.*?)(?:</forget>|$)", re.DOTALL | re.IGNORECASE)
 COMING = re.compile(r"\s*(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}:\d{2}))?(?:\s*[:：]\s*|\s+)(.+)", re.DOTALL)
 DATE = re.compile(r"(?<!\d)(?:19|20)\d\d\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}(?!\d)")
+NOTHING = re.compile(
+    r"[\s.。]*(?:없음|없어|なし|無し)?[\s.。]*"
+)  # Claude says so when there is nothing to remember.
 DIGIT = "[\\d공영일이삼사오육륙칠팔구〇零一二三四五六七八九]"
 PRIVATE = re.compile(
     rf"{DIGIT}(?:[\s().·~–에의の-]*{DIGIT}){{7,}}"  # Phone, card and account numbers, also in words.
@@ -44,7 +46,9 @@ class Update:
 
 def split(answer: str, today: date) -> tuple[str, Update | None]:
     """What the pet says, and what Claude wrote about the user with it."""
-    added, removed = REMEMBER.findall(answer), FORGET.findall(answer)
+    added, removed = (
+        [raw for raw in tag.findall(answer) if not NOTHING.fullmatch(raw)] for tag in (REMEMBER, FORGET)
+    )
     answer = FORGET.sub(" ", REMEMBER.sub(" ", answer)).strip()
     if not added and not removed:
         return answer, None
