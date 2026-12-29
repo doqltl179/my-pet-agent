@@ -23,9 +23,12 @@ from my_pet_agent.settings import HOME
 RATE = 16000
 BLOCK = 512
 PAUSE_SECONDS = 0.6  # Silence that ends a sentence.
-# A speaker in a video does not wait for anybody, so what the PC plays is cut sooner. Speech that goes on for
-# longer than this is cut at the next short pause.
-PC_PAUSE_SECONDS, PC_LONGEST_SECONDS = 0.4, 7
+PC_PAUSE_SECONDS = 0.4  # A speaker in a video does not wait for anybody, so what the PC plays is cut sooner.
+# Many do not pause at all, and with music it never gets quiet. So the PC's sound is also read while somebody
+# is still speaking: first after so long, then again and again. It is cut where a sentence has ended.
+FIRST_LOOK_SECONDS, NEXT_LOOK_SECONDS = 2.5, 1
+GONE_ON_SECONDS = 0.7  # The recognizer always ends with a mark, so one that is newer than this means nothing.
+COMMA_SECONDS, ANYWHERE_SECONDS = 4, 8  # A sentence that goes on for longer is cut there.
 # The detector cuts quiet edges off, so the recognizer also gets a little of the sound around the sentence.
 BEFORE, AFTER = int(0.3 * RATE), int(0.5 * RATE)
 HISTORY = 25 * RATE
@@ -36,12 +39,12 @@ SILENT_MICROPHONE_SECONDS = 5
 class Sentences:
     """Cuts sound into sentences, still as sound."""
 
-    def __init__(self, pause: float = PAUSE_SECONDS, longest: float = 20) -> None:
+    def __init__(self, pause: float = PAUSE_SECONDS) -> None:
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = str(models.fetch_speech_detector())
         config.silero_vad.min_silence_duration = pause
         config.silero_vad.min_speech_duration = 0.1
-        config.silero_vad.max_speech_duration = longest
+        config.silero_vad.max_speech_duration = 20
         config.silero_vad.window_size = BLOCK
         config.sample_rate = RATE
         self._detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=60)
@@ -52,17 +55,32 @@ class Sentences:
         self._detector.accept_waveform(block)
         self._recent = np.concatenate([self._recent, block])[-HISTORY:]
         self._fed += len(block)
+        if not self.someone_is_speaking():
+            self._started = None
+        elif self._started is None:
+            self._started = self._detector.current_segment.start
         forgotten = self._fed - len(self._recent)
         ended = []
         while not self._detector.empty():
             sentence = self._detector.front
             start, end = sentence.start, sentence.start + len(sentence.samples)
             self._detector.pop()
-            # After a short pause, the time before a sentence still holds the words that were read already.
-            begin = max(start - BEFORE, self._read_to, forgotten)
-            ended.append(self._recent[begin - forgotten : end + AFTER - forgotten])
+            ended.append(self._recent[self._begin(start) - forgotten : end + AFTER - forgotten])
             self._read_to = end
         return ended
+
+    def _begin(self, start: int) -> int:
+        # After a short pause, the time before a sentence still holds the words that were read already.
+        return max(start - BEFORE, self._read_to, self._fed - len(self._recent))
+
+    def unfinished(self) -> np.ndarray:
+        """What somebody is saying now, as far as it was not read yet."""
+        begin = self._fed if self._started is None else self._begin(self._started)
+        return self._recent[len(self._recent) - (self._fed - begin) :]
+
+    def cut(self, samples: int) -> None:
+        """So much of what is unfinished has been read."""
+        self._read_to = self._begin(self._started) + samples
 
     def someone_is_speaking(self) -> bool:
         return self._detector.is_speech_detected()
@@ -71,6 +89,7 @@ class Sentences:
         self._detector.reset()
         self._recent = np.zeros(0, dtype=np.float32)
         self._fed = self._read_to = 0
+        self._started = None  # Where the one who is speaking now began.
 
 
 class Listener:
@@ -80,6 +99,11 @@ class Listener:
         self._korean = None if language == "ja" else _korean(name, progress)
         self._japanese = None if language == "ko" else _japanese(language, progress)
         self.sentences = Sentences()
+
+    def hear(self, block: np.ndarray, so_far: str) -> list[tuple[str, str]]:
+        """Return the sentences that just ended, written down, and their languages."""
+        sentences = [self.read(sound, so_far) for sound in self.sentences.feed(block)]
+        return [(text, language) for text, language in sentences if text]
 
     def read(self, sound: np.ndarray, so_far: str) -> tuple[str, str]:
         """Write one sentence down. `so_far` is the language of the conversation, for unclear sentences."""
@@ -98,17 +122,64 @@ class Listener:
         return _recognize(self._korean, sound).text.strip(), language
 
 
-class AnyListener:
-    """Turns audio blocks into English, Japanese, Chinese, Cantonese or Korean sentences."""
+class AnyListener(Listener):
+    """Turns audio blocks into English, Japanese, Chinese, Cantonese or Korean sentences.
+
+    It does not wait for a pause: a sentence also comes when the speaker has gone on to the next one.
+    """
 
     def __init__(self, progress: models.Progress) -> None:
         self._recognizer = _japanese("auto", progress)  # The model for Japanese knows all of these.
-        self.sentences = Sentences(PC_PAUSE_SECONDS, PC_LONGEST_SECONDS)
+        self.sentences = Sentences(PC_PAUSE_SECONDS)
+        self._looked_at = 0  # How long the unfinished sound was when it was read last.
+
+    def hear(self, block: np.ndarray, so_far: str) -> list[tuple[str, str]]:
+        heard = super().hear(block, so_far)
+        sound = self.sentences.unfinished()
+        if len(sound) < self._looked_at:  # That one has been cut or has ended.
+            self._looked_at = 0
+        if len(sound) < max(FIRST_LOOK_SECONDS * RATE, self._looked_at + NEXT_LOOK_SECONDS * RATE):
+            return heard
+        self._looked_at = len(sound)
+        result = _recognize(self._recognizer, sound)
+        words, seconds = first_sentences(result.tokens, result.timestamps, len(sound) / RATE)
+        self.sentences.cut(int(seconds * RATE))
+        text, language = self._written(words, result.lang)
+        return [*heard, (text, language)] if text else heard
 
     def read(self, sound: np.ndarray, _so_far: str) -> tuple[str, str]:
         result = _recognize(self._recognizer, sound)
-        text = result.text.strip()
-        return text if re.search(r"\w", text) else "", result.lang.strip("<|>")
+        return self._written(result.text, result.lang)
+
+    @staticmethod
+    def _written(text: str, language: str) -> tuple[str, str]:
+        return text.strip() if re.search(r"\w", text) else "", language.strip("<|>")
+
+
+def first_sentences(words: list[str], times: list[float], seconds: float) -> tuple[str, float]:
+    """The sentences that are over in what somebody is still saying, and when the last of them ended.
+
+    `times` tells when each word or mark began. While no sentence is over, this is "" and 0.
+    """
+    over = seconds - GONE_ON_SECONDS
+    old = [time for time in times if time <= over]
+    ends = [at for at in range(len(old)) if words[at].strip() in tuple(".?!。？！")]
+    if not ends and seconds >= COMMA_SECONDS:  # But "So today," is not worth a part of its own.
+        ends = [
+            at
+            for at in range(len(old))
+            if words[at].strip() in tuple(",、，") and 2 * old[at] > COMMA_SECONDS
+        ]
+    if ends:
+        return "".join(words[: ends[-1] + 1]), old[ends[-1]]
+    if seconds < ANYWHERE_SECONDS:
+        return "", 0
+    if not old:
+        return "", over
+    # The longest time between two words is where a pause is most likely.
+    old.append(over)
+    after = max(range(1, len(old)), key=lambda at: old[at] - old[at - 1])
+    return "".join(words[:after]), (old[after - 1] + old[after]) / 2
 
 
 def _korean(name: str, progress: models.Progress) -> sherpa_onnx.OfflineRecognizer:
@@ -231,8 +302,7 @@ class Ears(QObject):
                 listener.sentences.forget()
                 was_speaking = False
                 continue
-            sentences = [listener.read(sound, self.language) for sound in listener.sentences.feed(block)]
-            sentences = [(text, language) for text, language in sentences if text]
+            sentences = listener.hear(block, self.language)
             speaking = listener.sentences.someone_is_speaking()
             if speaking and not was_speaking:
                 self.speaking.emit()

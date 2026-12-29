@@ -90,7 +90,7 @@ def test_only_other_languages_are_translated(live):
 
 
 @pytest.mark.parametrize(
-    ("letter", "language", "many"), [("b", "en", 300), ("あ", "ja", 150), ("好", "zh", 150)]
+    ("letter", "language", "many"), [("b", "en", 200), ("あ", "ja", 100), ("好", "zh", 100)]
 )
 def test_it_says_when_it_has_fallen_behind(live, letter, language, many):
     live.ears.heard.emit(letter * many, language)

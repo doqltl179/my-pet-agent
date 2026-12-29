@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, Signal
 from my_pet_agent.ears import Ears
 from my_pet_agent.translator import Translator
 
-LATE_LETTERS = 300  # About 20 seconds of English. With more than this to tell, it has fallen behind.
+LATE_LETTERS = 200  # About 13 seconds of English. With more than this to tell, it has fallen behind.
 LONG_LETTERS = "[ぁ-ヿ一-鿿가-힣]"  # Saying one of these takes about as long as two English letters.
 
 
