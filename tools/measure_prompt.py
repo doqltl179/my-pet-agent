@@ -38,14 +38,30 @@ KINDS = {
     "remind": "알림을 맞춤",
     "translate": "실시간 번역을 켬",
     "stop": "실시간 번역을 끔",
+    "record": "활동 기록을 켬",
+    "unrecord": "활동 기록을 끔",
+    "look_away": "화면을 그만 봄",
     "news": "자기에게 바뀐 점을 말함",
     "talk": "대답만 함",
     "other": "그 밖의 일을 함",
     "nothing": "아무 말도 하지 않음",
 }
 WISH = re.compile(
-    r"<\s*(memo|메모|メモ|remind|unremind|record|sleep|translate(?:\s*>\s*off)?)", re.IGNORECASE
+    r"<\s*(memo|메모|メモ|remind|unremind|sleep|(?:record|translate)(?:\s*>\s*off)?|look\s*>\s*off)",
+    re.IGNORECASE,
 )
+SAME = {
+    "메모": "memo",
+    "メモ": "memo",
+    "translate>off": "stop",
+    "record>off": "unrecord",
+    "look>off": "look_away",
+}
+STATES = {
+    "translating": "번역하는 중",
+    "recording": "활동을 기록하는 중",
+    "told_not_to_look": "화면을 보지 말라고 한 뒤",
+}
 
 # The pet tells two or three of its newest changes, so these, put on top of the real ones, show that it talks
 # about itself. Words of the real ones would have to be chosen again whenever the list grows.
@@ -93,10 +109,12 @@ class Case:
     monitors: int = 1
     picture: bool = False  # Goes along with the sentence, because the pet is looking already.
     translating: bool = False  # What the PC plays, already.
+    recording: bool = False  # What the user does, already.
+    told_not_to_look: bool = False  # Earlier.
 
     def group(self) -> str:
         along = ", 화면을 보는 중" if self.picture else ""
-        along += ", 번역하는 중" if self.translating else ""
+        along += "".join(f", {words}" for state, words in STATES.items() if getattr(self, state))
         return KINDS[self.expect] + along + (", 모니터 두 대" if self.monitors > 1 else "")
 
 
@@ -210,8 +228,11 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
 
     language = "ja" if pet.call.is_japanese(case.sentence) else "ko"
     first = showing(0 if case.picture else None)
-    if case.translating:  # An older pet, to compare with, does not know this word.
-        first["translating"] = True
+    for state in STATES:  # An older pet, to compare with, may not know all of them.
+        if getattr(case, state) and hasattr(pet.brain.Question, state):
+            first[state] = True
+        elif getattr(case, state) and state == "told_not_to_look":
+            first["may_look"] = False  # It did not look again before it was asked to with certain words.
     question = pet.brain.Question(case.sentence, language, reminders=pet.reminders, **first)
     while True:
         chat.stdin.write(pet.brain._messages(question))
@@ -219,7 +240,11 @@ def _talk(pet: Pet, chat: subprocess.Popen, case: Case, screens: list[str]) -> t
         said = _reply(chat)
         if said is None:
             return "search", ""
+        if question.picture and hasattr(pet.brain, "own_marks_only"):
+            said = pet.brain.own_marks_only(said)
         # As in Brain._on_replied.
+        if "look_away" in _wishes(said):
+            return kind_of(said, question.picture is not None), said
         look = pet.brain.LOOK
         look = look.fullmatch(said.strip("\n .`")) if question.picture else look.search(said)
         if not look:
@@ -254,9 +279,13 @@ def _reply(chat: subprocess.Popen) -> str | None:
     raise RuntimeError("대답이 오지 않음")
 
 
+def _wishes(said: str) -> set[str]:
+    found = {"".join(wish.lower().split()) for wish in WISH.findall(said)}
+    return {SAME.get(wish, wish) for wish in found}
+
+
 def kind_of(said: str, with_picture: bool) -> str:
-    wishes = {wish.lower().replace("메모", "memo").replace("メモ", "memo") for wish in WISH.findall(said)}
-    wishes = {"stop" if wish.endswith("off") else wish for wish in wishes}
+    wishes = _wishes(said)
     if wishes:
         (wish, *more) = wishes
         return wish if wish in KINDS and not more else "other"

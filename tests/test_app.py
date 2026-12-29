@@ -66,6 +66,7 @@ class FakeBrain(QObject):
         self.first = []
         self.recording = []
         self.translating = []
+        self.told_not_to_look = []
         self.shown = []
         self.monitors = []
         self.forgotten = 0
@@ -94,6 +95,7 @@ class FakeBrain(QObject):
         self.first.append(question.first)
         self.recording.append(question.recording)
         self.translating.append(question.translating)
+        self.told_not_to_look.append(question.told_not_to_look)
         self.monitors.append(question.monitors)
 
     def show(self, picture, monitors="", may_look=False):
@@ -1081,28 +1083,49 @@ def test_the_pet_never_moves_on_to_a_monitor_nobody_chose(pet, screen, monkeypat
     assert pet.brain.pictures[-1] == "picture 2"
 
 
-def test_a_no_holds_for_every_monitor(pet, screen, monkeypatch):
+def test_nothing_is_shown_for_the_words_that_say_no(pet, screen, monkeypatch):
     plug_in(monkeypatch, (0, 0), (2560, 0))
-    pet.ears.heard.emit("모모, 화면 보지 마", "ko")
-    answer(pet)
-    pet.ears.heard.emit("옆 모니터에 뭐 있어?", "ko")
+    pet.ears.heard.emit("모모, 화면 보지 말고 말해 줘", "ko")
     pet.brain.wants_to_look.emit(2)
-    assert (screen, pet.brain.may_look, pet.brain.shown) == ([], [False, False], [None])
+    assert (screen, pet.brain.may_look, pet.brain.shown) == ([], [False], [None])
 
 
-def test_after_a_no_only_a_request_or_sleep_lets_the_pet_look_again(pet, screen):
+def test_after_a_no_claude_finds_out_when_the_pet_may_look_again(pet, screen):
     pet.ears.heard.emit("모모야, 이제 화면 보지 마", "ko")
     answer(pet)
-    pet.ears.heard.emit("그럼 이거 왜 안 되지?", "ko")
+    pet.ears.heard.emit("오늘 뭐 먹지?", "ko")
+    answer(pet)
+    pet.ears.heard.emit("이제 괜찮아. 이거 왜 안 되지?", "ko")
+    assert pet.brain.pictures == [None] * 3 and not watching_sign(pet)
     pet.brain.wants_to_look.emit(0)
-    assert pet.brain.shown == [None]
+    assert pet.brain.shown == ["picture 1"] and watching_sign(pet)
     answer(pet)
-    pet.ears.heard.emit("화면 봐 줘", "ko")
+    pet.ears.heard.emit("그럼 이건?", "ko")
+    assert pet.brain.told_not_to_look == [True, True, True, False]
+
+
+@pytest.mark.parametrize("how", ["words", "sleep"])
+def test_a_no_ends(pet, screen, how):
+    pet.ears.heard.emit("모모야, 이제 화면 보지 마", "ko")
     answer(pet)
-    pet._stop_looking.trigger()  # It is awake, so this sends it to sleep.
-    pet.ears.heard.emit("모모야, 이건 왜 그래?", "ko")
-    assert pet.brain.may_look == [False, False, False, True]
-    assert pet.brain.pictures == [None, None, "picture 1", None]
+    if how == "words":  # These need no answer from Claude.
+        pet.ears.heard.emit("화면 봐 줘", "ko")
+        assert pet.brain.pictures[-1] == "picture 1"
+    else:
+        finish(pet._talk_on)
+        pet.ears.heard.emit("모모야, 이건 왜 그래?", "ko")
+    assert pet.brain.told_not_to_look == [True, False]
+
+
+def test_claude_understands_that_the_pet_should_not_look(pet, screen):
+    pet.ears.heard.emit("모모야, 화면 봐 줘", "ko")
+    pet.brain.wished.emit("응!", Wishes(stop_looking=True))
+    assert not watching_sign(pet)
+    pet.voice.event.emit("started", None)
+    pet.voice.event.emit("finished", None)
+    finish(pet._listen_again)
+    pet.ears.heard.emit("그럼 이건?", "ko")
+    assert pet.brain.pictures == ["picture 1", None] and pet.brain.told_not_to_look == [False, True]
 
 
 @pytest.mark.parametrize("before", ["settings", "listening off and on"])
@@ -1115,23 +1138,26 @@ def test_what_happens_while_it_sleeps_is_not_a_no(pet, before):
         pet._listening.trigger()
         pet.ears.ready.emit()
     pet.ears.heard.emit("모모야, 이거 왜 안 되지?", "ko")
-    assert pet.brain.may_look == [True]
+    assert (pet.brain.may_look, pet.brain.told_not_to_look) == ([True], [False])
 
 
-def test_only_a_request_ends_a_no(pet, screen):
+def test_other_words_do_not_end_a_no(pet, screen):
     popup = "이 팝업 그만 뜨게 하려면 어떻게 해?"  # Not a no itself, but it closes the eyes.
     for text in ("모모야, 화면 보지 마", popup, "화면 봐 줘", popup):
         pet.ears.heard.emit(text, "ko")
         answer(pet)
-    assert pet.brain.may_look == [False, False, False, True]
+    assert pet.brain.may_look == [False, True, False, True]  # It has seen the only monitor.
+    assert pet.brain.told_not_to_look == [True, True, False, False]
 
 
 def test_stopping_from_the_menu_also_holds_for_the_next_sentence(pet, screen):
     pet.ears.heard.emit("모모야, 화면 봐 줘", "ko")
     pet._stop_looking.trigger()
+    pet.brain.wants_to_look.emit(0)
+    assert pet.brain.shown == [None]
     answer(pet)
     pet.ears.heard.emit("그럼 이건?", "ko")
-    assert pet.brain.may_look == [False, False]
+    assert pet.brain.told_not_to_look == [False, True]
     assert not watching_sign(pet)
 
 
@@ -1417,7 +1443,7 @@ def test_a_reminder_is_changed_and_a_memo_kept_in_one_answer(pet, tmp_path):
     assert len(list((tmp_path / "memos").iterdir())) == 1
 
 
-@pytest.mark.parametrize("problem", ["past", "unclear", "looked_up", "unknown", "unsaved"])
+@pytest.mark.parametrize("problem", ["past", "unclear", "unknown", "unsaved"])
 def test_the_pet_never_promises_a_reminder_it_did_not_set(pet, problem, monkeypatch):
     plan = Plan(add=[reminder()], problem="" if problem in ("unknown", "unsaved") else problem)
     if problem == "unknown":
@@ -1437,6 +1463,14 @@ def test_a_long_list_of_reminders_is_cut_short(pet):
     pet.brain.wished.emit("응!", Wishes(plan=plan))
     lines = pet._memo.strip().splitlines()
     assert (len(lines), lines[-1]) == (app.LIST_LINES + 1, "… 그 밖에 2개")
+
+
+def test_all_that_is_deleted_is_shown(pet):
+    """The user can look up what there is, but not what was there."""
+    pet.reminders.apply(Plan(add=[reminder(f"{number}번째") for number in range(7)]))
+    pet.ears.heard.emit("모모, 알림 다 지워 줘", "ko")
+    pet.brain.wished.emit("응!", Wishes(plan=Plan(remove={one.id for one in pet.reminders.all()})))
+    assert pet.reminders.all() == [] and all(f"{number}번째" in pet._memo for number in range(7))
 
 
 def test_the_pet_speaks_up_when_it_is_time(pet, notes):
@@ -1744,7 +1778,7 @@ def test_remembering_ends_at_once(pet, monkeypatch):
     assert len(pet.memories.all()) == 1  # Only the user removes them.
 
 
-@pytest.mark.parametrize("problem", ["private", "looked_up", "unsure", "unknown", "unsaved"])
+@pytest.mark.parametrize("problem", ["private", "unknown", "unsaved"])
 def test_the_pet_never_claims_a_memory_it_did_not_keep(pet, problem, monkeypatch):
     pet._remembering.trigger()
     wish = learn("커피를 끊었다", problem=problem)
@@ -2140,10 +2174,9 @@ def test_a_wish_to_record_never_ends_recording(pet, monkeypatch):
     assert pet.watcher.recording
 
 
-@pytest.mark.parametrize("problem", ["unclear", "unsure", "looked_up"])
-def test_recording_stays_as_it_is_when_the_wish_may_be_wrong(pet, problem):
+def test_recording_stays_as_it_is_when_the_wish_is_unclear(pet):
     pet._recording.trigger()
-    assert say(pet, "모모, 기록", Wishes(record=problem)) == (app.RECORD_PROBLEMS[problem]["ko"], "")
+    assert say(pet, "모모, 기록", Wishes(record="unclear")) == (app.RECORD_PROBLEMS["unclear"]["ko"], "")
     assert pet.watcher.recording
 
 

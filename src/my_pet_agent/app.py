@@ -56,10 +56,6 @@ REMINDER_PROBLEMS = {
         "ko": "그 알림을 찾지 못했어. 어떤 알림이야?",
         "ja": "そのお知らせが見つからなかったよ。どのお知らせ？",
     },
-    "looked_up": {
-        "ko": "웹에서 찾아본 다음이라 알림은 지우거나 바꾸지 않았어. 어떤 알림인지 다시 말해 줄래?",
-        "ja": "ウェブで調べたあとだから、お知らせはそのままだよ。どれのことか、もう一度言ってくれる？",
-    },
     "unsaved": {"ko": "알림 목록을 저장하지 못했어.", "ja": "お知らせを保存できなかったよ。"},
 }
 RECORDS = {"ko": "활동 기록", "ja": "活動の記録"}
@@ -68,14 +64,6 @@ RECORD_PROBLEMS = {
     "unclear": {
         "ko": "활동 기록을 켤지 끌지 못 알아들었어. 다시 말해 줄래?",
         "ja": "活動の記録をつけるのか止めるのか、わからなかったよ。もう一度言ってくれる？",
-    },
-    "unsure": {
-        "ko": "활동 기록은 그대로 뒀어. 켜고 싶으면 '활동 기록 켜 줘'라고 말해 줘.",
-        "ja": "活動の記録はそのままだよ。つけたいなら「活動の記録つけて」って言ってね。",
-    },
-    "looked_up": {
-        "ko": "웹에서 찾아본 다음이라 활동 기록은 그대로 뒀어. 다시 말해 줄래?",
-        "ja": "ウェブで調べたあとだから、活動の記録はそのままだよ。もう一度言ってくれる？",
     },
     "ask": {
         "ko": "처음 켤 때는 무엇을 적는지 알려 줘야 해. 화면에 띄운 안내를 읽고 눌러 줘.",
@@ -112,14 +100,6 @@ MEMORY_PROBLEMS = {
         "ko": "지금은 기억하기가 꺼져 있어. 켜려면 나를 오른쪽 클릭해서 '기억'의 '기억하기'를 골라 줘.",
         "ja": "今は覚えないことになってるよ。私を右クリックして、「기억」の「기억하기」を選んでね。",
     },
-    "looked_up": {
-        "ko": "웹에서 찾아본 다음이라 기억은 그대로 뒀어. 다시 말해 줄래?",
-        "ja": "ウェブで調べたあとだから、記憶はそのままだよ。もう一度言ってくれる？",
-    },
-    "unsure": {
-        "ko": "화면이나 웹을 본 뒤라 기억은 그대로 뒀어. '기억해 줘'라고 말하면 기억할게.",
-        "ja": "画面やウェブを見たあとだから、記憶はそのままだよ。「覚えて」って言ってくれたら覚えるね。",
-    },
     "unsaved": {"ko": "기억을 저장하지 못했어.", "ja": "記憶を保存できなかったよ。"},
 }
 MAY_REMEMBER = "대화에서 들은 것을 기억할까요?"
@@ -136,7 +116,7 @@ NOT_REMEMBERING = "이제 기억하지 않을게. 그동안의 기억은 '기억
 NOT_TURNED_ON = "기억하기를 켜지 못했어."
 NOT_TURNED_OFF = "지금은 껐지만 저장을 못 해서, 나를 다시 켜면 또 기억할 거야."
 LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
-LIST_LINES = 5  # The bubble shows no more of them.
+LIST_LINES = 5  # The bubble shows no more of them, except of those that are gone: nobody could look them up.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
 TIDY_MS = 60 * 60 * 1000
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
@@ -223,7 +203,8 @@ class Pet(QObject):
         self._monitor = 0  # The one it sees then: the main one until Claude chooses another.
         self._monitors = []  # What it was chosen from.
         self._seen: set[int] = set()  # The monitors Claude has seen for this question.
-        self._may_look = True  # Claude may ask for the screen. A no lasts until a request or sleep.
+        self._may_look = True  # Claude may ask for the screen, for the sentence that it answers now.
+        self._told_not_to_look = False  # Until sleep, or until Claude finds that the user wants it again.
         self._searching = False  # Claude searches the web for the answer.
         self._moment: Moment | None = None  # Claude thinks about what to say first.
         self._words: str | None = None  # They wait until somebody has finished speaking.
@@ -571,6 +552,7 @@ class Pet(QObject):
         known = {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
         self._translated = self.live.on
         known["recording"], known["translating"] = self.watcher.recording, self._translated
+        known["told_not_to_look"] = self._told_not_to_look
         known["memories"] = self.memories.for_claude() if self._remembering.isChecked() else ""
         known["monitors"] = eyes.for_claude(self._monitor if picture else None)
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look, **known))
@@ -578,12 +560,14 @@ class Pet(QObject):
 
     def _look(self, text: str) -> str | None:
         """A picture of the screen, but only from a request to look until the end of that conversation."""
-        if eyes.asks_to_stop(text):
+        self._may_look = not eyes.refuses_to_show(text)
+        if not self._may_look:
+            self._stop_watching()
+        elif eyes.asks_to_stop(text):
             self._watch(False)
-            self._may_look = self._may_look and not eyes.refuses_to_show(text)
         elif eyes.asks_to_look(text):
             self._watch(True)
-            self._may_look = True
+            self._told_not_to_look = False
         if self._may_look and eyes.names_a_monitor(text) and len(eyes.monitors()) > 1:
             return None  # Claude chooses the monitor first, so no other one is sent.
         if self._monitors != eyes.monitors():  # One came or went, so the number may mean another one.
@@ -603,6 +587,7 @@ class Pet(QObject):
             self.brain.refuse_to_show()
             return
         self._monitor, self._monitors = monitor, monitors
+        self._told_not_to_look = False
         self._watch(True)
         self._refresh()
         self._say_it_looks()
@@ -616,6 +601,10 @@ class Pet(QObject):
         language = self.ears.language
         other = LOOKING_AT[language].format(eyes.side(self._monitor, language))
         self.bubble.say(other if self._monitor else LOOKING[language])
+
+    def _stop_watching(self) -> None:
+        self._watch(False)
+        self._told_not_to_look = True
 
     def _watch(self, on: bool) -> None:
         self._watching = on
@@ -865,6 +854,8 @@ class Pet(QObject):
         self._brain_problem = None
         self._drop_reminded()
         translated, done = self.live.on, []
+        if wishes.stop_looking:
+            self._stop_watching()
         if wishes.update:
             done.append(self._learn(wishes.update))
         if wishes.plan:
@@ -934,7 +925,7 @@ class Pet(QObject):
     def _list(self, title: dict[str, str], entries: list[str]) -> str:
         language = self.ears.language
         lines = [f"{title[language]}: {entry}" for entry in entries]
-        if len(lines) > LIST_LINES:
+        if len(lines) > LIST_LINES and title not in (MEMORY_GONE, REMINDER_GONE):
             lines[LIST_LINES:] = [AND_MORE[language].format(len(lines) - LIST_LINES)]
         return "\n\n" + "\n".join(lines) if lines else ""
 
@@ -1115,7 +1106,7 @@ class Pet(QObject):
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
         self._watch(False)
-        self._may_look = True
+        self._told_not_to_look = False
         self._name_needed = False
         self._set_state("idle")
         if not slept:  # Nothing that was said goes in here.
@@ -1298,7 +1289,8 @@ class Pet(QObject):
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
-        self._may_look = self.state == "idle"  # Asleep, there is nothing to say no to.
+        self._may_look = False  # Also not for the answer that is on its way.
+        self._told_not_to_look = self.state != "idle"  # Asleep, there is nothing to say no to.
         if but_translate and self.live.on:
             self._refresh()
             return

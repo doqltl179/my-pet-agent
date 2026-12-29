@@ -55,8 +55,7 @@ class Update:
 
     add: list[Memory] = field(default_factory=list)
     remove: set[int] = field(default_factory=set)
-    # "private", "unknown", "off", "looked_up" or "unsure"; then nothing may be changed.
-    problem: str = ""
+    problem: str = ""  # "private", "unknown" or "off"; then nothing may be changed.
     unasked: bool = False  # Nobody spoke of remembering, so a problem must not replace the answer.
 
 
