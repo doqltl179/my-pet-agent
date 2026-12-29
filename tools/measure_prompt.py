@@ -268,7 +268,7 @@ def ask_all(jobs: list[tuple]) -> list[tuple]:
             pet, case, _ = asked[done]
             try:
                 results.append((pet.name, case, *done.result()))
-            except (RuntimeError, OSError) as problem:
+            except (RuntimeError, OSError, ValueError) as problem:  # ValueError: it took too long.
                 results.append((pet.name, case, None, str(problem)))
             print(f"\r{len(results)}/{len(jobs)}", end="", file=sys.stderr, flush=True)
     finally:
