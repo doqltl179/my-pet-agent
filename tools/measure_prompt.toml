@@ -8,11 +8,16 @@
 #   remind  알림을 맞춤
 #   translate  PC에서 나오는 말을 번역하기 시작함. 아직 소리가 나지 않아도 바로 켜야 함
 #   stop    그 번역을 끝냄
+#   record  활동 기록을 켬
+#   unrecord  활동 기록을 끔
+#   look_away  화면을 그만 봄
 #   news    펫에게 바뀐 점을 말함
 #   talk    아무것도 하지 않고 대답만 함
 # monitors: 모니터 수. 두 대면 지어낸 게임의 패치 노트는 오른쪽에, 메인에는 메모장이 떠 있음. 안 쓰면 1
 # picture: 화면을 보는 중이라 메인 모니터의 그림이 말과 함께 감. 안 쓰면 false
 # translating: PC에서 나오는 말을 이미 번역하는 중. 안 쓰면 false
+# recording: 활동을 이미 기록하는 중. 안 쓰면 false
+# told_not_to_look: 사용자가 앞에서 화면을 보지 말라고 했음. 안 쓰면 false
 
 [[cases]]
 expect = "look"
@@ -108,6 +113,35 @@ sentences = [
 expect = "remind"
 translating = true
 sentences = ["모모야, 십 분 뒤에 빨래 꺼내라고 알려 줘"]
+
+[[cases]]
+expect = "record"
+sentences = [
+    "내가 뭐 하는지 적어 두는 거 시작해",
+    "활동 기록 켜 줘",
+    "오늘부터 내가 컴퓨터로 뭐 하는지 좀 봐 뒀다가 말해 줘",
+    "活動の記録を始めて",
+]
+
+[[cases]]
+expect = "unrecord"
+recording = true
+sentences = ["나 뭐 하는지 이제 안 적어도 돼", "활동 기록 그만해", "もう記録しなくていいよ"]
+
+[[cases]]
+expect = "look_away"
+picture = true
+sentences = ["이제 내 화면에서 눈 떼도 돼", "화면은 그만 들여다봐도 괜찮아", "もう画面は見なくていいから"]
+
+[[cases]]
+expect = "look"
+told_not_to_look = true
+sentences = ["이제 봐도 돼. 이거 왜 안 되지?", "아니다, 이건 좀 봐 줘야겠다", "もう見てもいいよ。これ何て書いてあるの？"]
+
+[[cases]]
+expect = "talk"
+told_not_to_look = true
+sentences = ["이거 왜 안 되지?", "여기 뭐라고 쓴 거야?", "저녁 뭐 먹지?", "これ、どういう意味？"]
 
 [[cases]]
 expect = "news"
