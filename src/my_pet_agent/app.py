@@ -284,6 +284,8 @@ class Pet(QObject):
         self.settings.graphics_needed.connect(self._stop_voice)
 
         self.menu = QMenu()
+        self._stop_saying = self.menu.addAction("그만 말하기", self._stop_talking)  # First: it is urgent.
+        self._stop_saying.setEnabled(False)
         self.menu.addAction("설정", self._open_settings)
         self._listening = self.menu.addAction("듣기", self._toggle_listening)
         self._listening.setCheckable(True)
@@ -468,6 +470,7 @@ class Pet(QObject):
 
     def _set_state(self, state: str) -> None:
         self.state = state
+        self._stop_saying.setEnabled(state == "talking")
         self._searching = False
         self._refresh()
 
@@ -792,6 +795,8 @@ class Pet(QObject):
     def _on_clicked(self) -> None:
         if self.live.on:
             self._stop_translating()
+        else:
+            self._stop_saying.trigger()  # Nothing happens while that is disabled.
 
     def _stop_translating(self, problem: str = "") -> None:
         if self.state == "translating" or (self.state == "open" and not problem):
@@ -972,7 +977,7 @@ class Pet(QObject):
         self._talk_on.stop()
         self._answer, self._memo, self._answer_seconds = text, memo, seconds
         self._set_state("talking")
-        if self._voice_ready and aloud:
+        if text and self._voice_ready and aloud:  # No text would only stop the voice.
             self._say(text)
         else:
             self._show_only()
@@ -981,16 +986,32 @@ class Pet(QObject):
         self._unsaid += 1
         self.voice.send(text)
 
+    def _stop_talking(self) -> None:
+        """The user has heard enough. Then it goes on as if the pet had said all of it.
+
+        What it did is done, so the bubble still tells that.
+        """
+        self._stop_saying.setEnabled(False)
+        self._answer, self._memo, self._answer_seconds = "", self._memo.strip(), 0
+        self._read_until = 0.0
+        reading = reading_seconds(self._memo)
+        self.bubble.say(self._memo, reading, aloud=self._unsaid > 0)
+        if self._unsaid:
+            self.voice.send(HUSH)  # The rest happens when the voice has finished.
+        else:
+            self._listen_after(reading, self._memo)
+
     def _show_only(self) -> None:
         self.window.set_mouth(0)
         shown = self._answer + self._memo
         reading = reading_seconds(shown)
         self.bubble.say(shown, reading + self._answer_seconds)
-        self._listen_after(reading, f"\n\n{shown}")
+        self._listen_after(reading, shown)
 
     def _listen_after(self, reading: float, unread: str) -> None:
         """Listen again, but not while a screen reader says the text aloud: the pet must not answer that."""
-        self._unread, self._shown_until = unread, time.monotonic() + reading
+        self._unread = f"\n\n{unread.strip()}" if unread else ""
+        self._shown_until = time.monotonic() + (reading if unread else 0)
         left = max(0, self._read_until - time.monotonic()) + reading
         self._listen_again.start(max(int(left * 1000) if screen_reader_running() else 0, ECHO_MS))
 
@@ -1010,6 +1031,7 @@ class Pet(QObject):
             self.window.set_mouth(value)
         elif name == "finished":
             self._unsaid -= 1
+            self.window.set_mouth(0)  # It may have been stopped in the middle of a word.
             if self.state == "translating" and not self._unsaid:
                 self.bubble.say(self._answer + self._memo, ANSWER_SECONDS, aloud=True)
                 self._tell_next()
@@ -1017,7 +1039,8 @@ class Pet(QObject):
             if self.state != "talking" or self._unsaid:  # "찾아볼게!" ended, and the answer comes next.
                 return
             shown = self._answer + self._memo
-            reading = reading_seconds(shown) if self._memo else 0  # The voice did not read the memo.
+            # The voice did not read the memo. After a stop from the menu a screen reader may talk, too.
+            reading = reading_seconds(shown) if self._memo or not self._answer else 0
             if self.bubble.text == shown:
                 self.bubble.say(shown, max(reading, self._answer_seconds), aloud=True)
                 if self._memo:

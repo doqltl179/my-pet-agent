@@ -468,11 +468,14 @@ class Bubble(DesktopWindow):
         done: float | None = None,
         busy: bool = False,
     ) -> None:
-        """Show text until the next one, or for some seconds.
+        """Show text until the next one, or for some seconds. No text hides the bubble.
 
         `done` (0 to 1) adds a progress bar, and `busy` one that only tells that something goes on.
         `aloud` means a screen reader need not say it, for example because the pet does.
         """
+        if not text:
+            self.hide()
+            return
         self._text = text
         self._words = breakable(text)
         # Each of these fonts lacks letters of the other language.
