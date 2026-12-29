@@ -1012,6 +1012,15 @@ def test_the_pet_stops_when_claude_cannot_be_asked_any_more(story):
     assert story.bubble.text == "로그인이 필요해."
 
 
+def test_a_reminder_can_be_read_also_when_claude_cannot_be_asked(pet):
+    set_reminder(pet, minutes=0)
+    pet._look_for_reminders()
+    line = pet._memo
+    interrupt(pet, "그거 말고 다른 거")
+    pet.brain.locked_out.emit("로그인이 필요해.")
+    assert pet.bubble.text == f"로그인이 필요해.{line}"
+
+
 @pytest.mark.parametrize("judged", ["had_enough", "not_for_it"])
 def test_the_name_stops_the_pet_at_once(story, judged):
     interrupt(story, "모모야, 이제 됐어")
@@ -1127,7 +1136,7 @@ def test_a_wish_is_done_before_what_was_said_since(story, monkeypatch):
     assert story.brain.asked[-1] == "모모야, 빵도" and story.state == "thinking"
     story.brain.wished.emit("빵도 적었어!", Wishes("빵"))
     assert story.voice.said[-1] == "빵도 적었어!" and "응!" not in story.voice.said
-    assert story._memo == "\n\n메모: 빵\n\n메모: 우유"  # Nobody could read the first one before.
+    assert story._memo == "\n\n응!\n\n메모: 우유\n\n메모: 빵"  # Nobody could read the first one before.
 
 
 def test_a_wish_that_went_wrong_is_told_after_what_was_said_since(story, monkeypatch):
@@ -1137,6 +1146,19 @@ def test_a_wish_that_went_wrong_is_told_after_what_was_said_since(story, monkeyp
     story.brain.wished.emit("응!", Wishes("우유"))
     story.brain.answered.emit("깡총이야!")
     assert app.MEMO_FAILED["ko"] in story._memo and "꽉 찼어" in story._memo
+
+
+@pytest.mark.parametrize("done", ["answered", "wished"])
+def test_a_correction_that_began_after_the_talk_is_heard(story, done):
+    interrupt(story, "내일 비 와?")
+    end_of_speech(story)
+    story.ears.speaking.emit()
+    if done == "answered":
+        story.brain.answered.emit("맑대!")
+    else:
+        story.brain.wished.emit("응!", Wishes("우유"))
+    story.ears.heard.emit("아니, 모레", "ko")
+    assert story.brain.asked[-1] == "아니, 모레"
 
 
 def test_what_was_said_since_waits_for_the_search(story):

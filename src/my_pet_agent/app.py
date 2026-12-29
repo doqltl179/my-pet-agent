@@ -654,6 +654,8 @@ class Pet(QObject):
 
     def _end_meanwhile(self) -> tuple[str, str, str] | None:
         """Claude is done with it. Returns what the user has said since."""
+        if self._meanwhile and self._hearing and not self._over:
+            self._over = self._meanwhile[2]  # The user is still saying more, and only began after the talk.
         self._break_off()
         more, self._meanwhile, self._more = self._more, None, None
         return more
@@ -1018,7 +1020,8 @@ class Pet(QObject):
                 self._end_translation()
         shown = "".join(shown for _, shown in done)
         if more:  # Claude knows only what was said first, and that is done now.
-            self._keep_untold(f"\n\n{problems}{shown}" if problems else shown, ANSWER_SECONDS)
+            said = problems or text
+            self._keep_untold(f"\n\n{said}{shown}" if said else shown, ANSWER_SECONDS)
             self._ask(*more)
             return
         self._listens_first = translated and (problems or text).endswith(ASKS)
@@ -1129,9 +1132,9 @@ class Pet(QObject):
             self._show_only()
 
     def _keep_untold(self, memo: str, seconds: float) -> None:
-        """Together with what was cut off before everybody could read it."""
+        """Below what was cut off before everybody could read it, because the later line may undo that."""
         before, left = self._untold
-        self._untold = memo + before, max(seconds, left) if before else seconds
+        self._untold = before + memo, max(seconds, left) if before else seconds
 
     def _say(self, text: str) -> None:
         self._unsaid += 1
@@ -1230,8 +1233,9 @@ class Pet(QObject):
             self._end_moment()
             return
         self._start_after_answer = False  # The next conversation is a new one anyway.
+        shown, self._untold = reason + self._untold[0], ("", 0)
         self._rest("Claude에 연결하지 못함")
-        self.bubble.say(reason, reading_seconds(reason) if self._greeted else None)
+        self.bubble.say(shown, reading_seconds(shown) if self._greeted else None)
 
     def _on_brain_failed(self, reason: str) -> None:
         self._end_meanwhile()
