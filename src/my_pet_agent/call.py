@@ -15,6 +15,18 @@ KUDASAI = (
 )
 
 
+_KOREAN_STOP = (
+    "(?:이제|실시간|번역|통역|잠깐|좀|야)*"
+    "(?:멈[춰추]어?|그만|중지|정지|스톱|스탑|(?<=번역|통역)(?:꺼|끝|됐어|안해도돼))"
+    "(?:하자|할래|하고|해|둬)?(?:줘|줄래|주세요|라|요)?"
+)
+_JAPANESE_STOP = (
+    "(?:もう|翻訳|通訳|を|は|ちょっと)*"
+    "(?:(?:[止と]め|[止と]まっ|やめ|辞め|すとっぷ)(?:して|て|よう|ろ)?|(?<=翻訳|通訳)(?:終わり|おわり|いい))"
+    "(?:ください|下さい|ちょうだい|くれる?|いい)?[よね]*"
+)
+
+
 def is_japanese(text: str) -> bool:
     return len(re.findall("[ぁ-ヿ一-鿿]", text)) > len(re.findall("[가-힣]", text))
 
@@ -62,6 +74,12 @@ def is_call(text: str) -> bool:
 
 def is_only_name(text: str) -> bool:
     return re.fullmatch(f"(?:{_call}|ねえ(?={_call}))+", plain_letters(text)) is not None
+
+
+def asks_to_stop(text: str) -> bool:
+    """True when somebody only says "stop" or "stop translating". Everything else is not about this."""
+    letters = after_the_call(re.sub(f"{_call}$", "", plain_letters(text)))
+    return re.fullmatch(f"(?:{_KOREAN_STOP})+|(?:{_JAPANESE_STOP})+", letters) is not None
 
 
 def after_the_call(text: str) -> str:

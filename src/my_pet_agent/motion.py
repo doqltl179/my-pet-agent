@@ -59,7 +59,7 @@ def goal(mood: str, seconds: float, level: float) -> Pose:
     if mood == "searching":  # It moves a magnifying glass from one eye to the other.
         side = math.cos(1.8 * seconds)
         return Pose(tilt=5 * side, left_ear=22, right_ear=22, look_x=4 * side, look_y=1)
-    sway = 2.5 * math.sin(3 * seconds)  # It is talking.
+    sway = 2.5 * math.sin(3 * seconds)  # It is talking or translating.
     ears = 16 + 12 * level
     return Pose(lift=9 * level, tilt=sway, stretch=0.05 * level, left_ear=ears, right_ear=ears)
 

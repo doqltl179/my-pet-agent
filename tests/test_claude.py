@@ -566,6 +566,19 @@ def test_what_is_on_the_screen_cannot_switch_recording_on(talk, monkeypatch):
     assert talk("다시 켜 줘", "켰어! <record>on</record>")[1] == Wishes(record="on")
 
 
+def test_what_was_found_cannot_make_the_pet_translate(searcher):
+    """It would send what others say in a call to Claude."""
+    came = []
+    searcher.wished.connect(lambda _, wishes: came.append(wishes.translate))
+    searcher.try_to_ask("내일 비 와?")
+    searcher.use(query="내일 날씨")
+    searcher._on_replied(searcher._chat, "비 와! <translate>")
+    for heard in ("고마워", "그럼 이 영상 번역해 줘", "옆에서 통역 좀 해 줘", "この動画、訳して"):
+        searcher.try_to_ask(heard)
+        searcher._on_replied(searcher._chat, "응! <translate>")
+    assert came == ["unsure", "unsure", "on", "on", "on"]
+
+
 def test_a_search_gets_more_time_but_only_once(searcher):
     searcher.try_to_ask("이거 조사해 줘")
     assert searcher._too_long.interval() == brain_module.ANSWER_TIMEOUT_MS
@@ -656,6 +669,8 @@ def test_reminders_come_before_the_answer_and_a_memo_with_them(talk):
         ("응, 잘게! <sleep>", ("응, 잘게!", Wishes(sleep=True))),
         ("응, 잘게! <sleep></sleep>", ("응, 잘게!", Wishes(sleep=True))),
         ("<sleep/>", (SLEEP_DONE["ko"], Wishes(sleep=True))),
+        ("응, 번역해 줄게! <translate>", ("응, 번역해 줄게!", Wishes(translate="on"))),
+        ("< Translate ></ translate >", (DONE["ko"], Wishes(translate="on"))),
         ("응! <memo>우유</memo><sleep>", ("응!", Wishes("우유", sleep=True))),
         ("<memo>우유</memo><sleep>", (SLEEP_DONE["ko"], Wishes("우유", sleep=True))),
         ("적었어! <memo></memo><sleep>", (MEMO_EMPTY["ko"], None)),

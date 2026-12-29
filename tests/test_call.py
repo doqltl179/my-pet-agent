@@ -1,6 +1,14 @@
 import pytest
 
-from my_pet_agent.call import after_the_call, answer_to, is_call, is_japanese, is_only_name, spoken_language
+from my_pet_agent.call import (
+    after_the_call,
+    answer_to,
+    asks_to_stop,
+    is_call,
+    is_japanese,
+    is_only_name,
+    spoken_language,
+)
 
 
 @pytest.mark.parametrize(
@@ -134,3 +142,65 @@ def test_peach_is_only_a_call_when_the_name_sounds_like_it():
 )
 def test_the_rest_of_a_sentence_after_the_call(text, rest):
     assert after_the_call(text) == rest
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "멈춰!",
+        "멈추어.",
+        "멈춰 주세요",
+        "모모 멈춰?",
+        "멈춰, 모모야",
+        "번역 멈춰 줘",
+        "통역 좀 멈춰 줄래?",
+        "번역 그만해.",
+        "그만 그만",
+        "이제 그만해 줘",
+        "번역 꺼 줘",
+        "번역 끝",
+        "스톱",
+        "止めて",
+        "とめてよ",
+        "やめて",
+        "もうやめて",
+        "モモ、やめて",
+        "ストップ",
+        "翻訳を止めて",
+        "翻訳やめてください",
+        "翻訳終わり",
+    ],
+)
+def test_somebody_asks_to_stop(text):
+    assert asks_to_stop(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "모모야",
+        "이제",
+        "번역",
+        "끝",
+        "꺼 줘",
+        "안 멈춰",
+        "멈추지 마",
+        "차가 멈췄어",
+        "그만두고 싶어서 회사에 말했어",
+        "め",
+        "だめ",
+        "めて",
+        "止めた",
+        "止めないで",
+        "やめてほしくない",
+    ],
+)
+def test_somebody_does_not_ask_to_stop(text):
+    """The microphone hears more than orders, and live translation has to go on."""
+    assert not asks_to_stop(text)
+
+
+def test_the_pet_is_told_to_stop_by_its_own_name():
+    answer_to({"ko": "초코", "ja": "チョコ"})
+    assert asks_to_stop("초코야, 멈춰") and asks_to_stop("チョコちゃん、止めて")
+    assert not asks_to_stop("모모야, 멈춰")

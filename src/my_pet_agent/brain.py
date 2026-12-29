@@ -41,6 +41,8 @@ LOOK = re.compile(
 )
 RECORD = re.compile("<[ ]*record[ ]*>(.*?)(?:<[ /]*record[ ]*>|$)", re.IGNORECASE | re.DOTALL)
 ABOUT_RECORDING = re.compile("기록|記録")
+TRANSLATE = re.compile("<[ /]*translate[ /]*>", re.IGNORECASE)
+ABOUT_TRANSLATING = re.compile("번역|통역|옮겨|訳")
 SLEEP = re.compile("<[ /]*sleep[ /]*>", re.IGNORECASE)
 # With little effort Claude sometimes thinks in its answer, and that would be read aloud.
 HOW_TO_SAY = "사용자에게 할 말만 <say>와 </say> 사이에 써."  # In the prompt alone, it was often forgotten.
@@ -127,6 +129,11 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   <record>off</record>를 붙여.
   벌써 그렇게 되어 있으면 붙이지 말고 그렇다고 말해. 붙이지 않았으면 켰거나 껐다고 말하지 마.
   "이거 기록해 둬"처럼 어떤 내용을 적어 달라는 말은 활동 기록이 아니라 메모야.
+- 실시간 번역: PC에서 나오는 소리를 계속 들으면서 한국어나 일본어로 이어서 말해 주는 거야.
+  영상, 방송, 통화처럼 소리로 나오는 말을 번역하거나 통역해 달라면 "응, 번역해 줄게!"처럼 짧게 답하고
+  <translate>를 붙여. 그러면 바로 시작돼. "이 영상 뭐라는지 모르겠어, 번역 좀", "この動画、訳して"도 그래.
+  화면에 적힌 글이나 사용자가 말한 문장을 번역해 달라는 것은 이게 아니야. 그건 네가 바로 번역해서 답해.
+  붙이지 않았으면 번역을 시작했다고 말하지 마.
 - 잠들기: 너는 대답한 뒤에도 한동안 깨어서 들리는 말을 모두 듣고, 잠들면 이름을 부를 때까지 듣지 않아.
   "이제 자", "조용히 있어 줘", "듣지 마"처럼 부탁하거나,
   "전화 좀 할게", "엄마랑 얘기 좀 할게", "나 이제 잘게"처럼 다른 사람과 이야기하거나 자러 간다고 하면
@@ -138,7 +145,7 @@ PROMPT = """너는 사용자의 컴퓨터 화면에 사는 작고 폭신한 데�
   짧거나 뜻이 흐린 말을 앞 이야기에 끼워 맞추지 말고, 앞 화제를 먼저 꺼내거나 더 하자고 권하지도 마.
   앞 대화는 다 기억하고 있어. "아까 그거", "그럼 그건"처럼 사용자가 앞 이야기를 가리키면 거기에 이어서 답해.
 - 네가 할 수 있는 일은 한국어와 일본어로 이야기하기, 화면 보고 답하기, 웹에서 찾아보기, 메모 남기기,
-  정한 때에 알려 주기, 활동 기록을 켜고 끄기, 바로 잠들기야.
+  정한 때에 알려 주기, 활동 기록을 켜고 끄기, PC에서 나오는 말을 실시간으로 번역하기, 바로 잠들기야.
   사용자가 활동 기록을 켜 두면 게임이나 유튜브가 길어질 때, 쉬었다 돌아왔을 때 먼저 말도 걸어.
   이름과 목소리와 대화 언어는 사용자가 너나 네 아이콘을 오른쪽 클릭하고 "설정"을 골라서 바꿔.
 - 너에게 최근에 바뀐 점은 아래와 같아. 새것이 위에 있어.
@@ -185,6 +192,7 @@ class Wishes:
     plan: Plan | None = None  # The reminders to change.
     record: str = ""  # "on", "off", or why not: "unclear", "unsure" or "looked_up".
     sleep: bool = False  # Right after the answer.
+    translate: str = ""  # "on" for what the PC plays, or "unsure" when Claude may only have read it.
 
 
 class Brain(QObject):
@@ -295,14 +303,10 @@ class Brain(QObject):
                 event = json.loads(line)
             except ValueError:
                 continue
-            if event.get("type") == "system" and event.get("apiKeySource", "none") != "none":
-                if not own_key:
-                    self._broke.emit(chat, "구독이 아닌 API 키로 연결돼서 멈췄어.")
+            if problem := claude_code.problem_in(event, own_key):
+                self._broke.emit(chat, problem)
             elif event.get("type") == "control_request":
                 self._asks.emit(chat, event.get("request_id"), event.get("request") or {})
-            elif event.get("type") == "result" and event.get("is_error"):
-                failed = f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip()
-                self._broke.emit(chat, (own_key and claude_code.key_problem(event)) or failed)
             elif event.get("type") == "result":
                 self._replied.emit(chat, event.get("result") or "")
         self._broke.emit(chat, CUT_OFF)
@@ -386,8 +390,11 @@ class Brain(QObject):
         text, memo = memos.split(text)
         record = self._record_wish(RECORD.findall(text), question.text)
         text = RECORD.sub(" ", text)
+        translate = self._translate_wish(question.text) if TRANSLATE.search(text) else ""
+        text = TRANSLATE.sub(" ", text)
         no_memo = memo == ""  # "적어 뒀어" would not be true.
-        wishes = Wishes(memo or "", plan, record, not no_memo and SLEEP.search(text) is not None)
+        sleep = not no_memo and SLEEP.search(text) is not None
+        wishes = Wishes(memo or "", plan, record, sleep, translate)
         answer = speakable(SLEEP.sub(" ", text))
         if question.first:  # Nobody asked for any of that.
             if answer:
@@ -419,6 +426,10 @@ class Brain(QObject):
         if wish == "on" and self._read_others and not ABOUT_RECORDING.search(heard):
             return "unsure"  # The same, or Claude only read it out.
         return wish if wish in ("on", "off") else "unclear"
+
+    def _translate_wish(self, heard: str) -> str:
+        """It sends out what others say, so a web page or the screen must not start it."""
+        return "unsure" if self._read_others and not ABOUT_TRANSLATING.search(heard) else "on"
 
     def _on_broke(self, chat, reason: str) -> None:
         if chat is not self._chat:
