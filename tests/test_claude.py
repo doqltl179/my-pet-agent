@@ -381,8 +381,8 @@ def test_claude_can_look_at_one_monitor_after_the_other(talk):
             f"{MONITORS}: .+?번(?= |,|])[^,\\]]*|{NO_OTHERS}|{OTHERS_LEFT}|{NO_PICTURE}", text["text"]
         )
 
-    talk("옆 모니터 봐 줘", "<look>2</look>")
-    assert told() == (0, [])
+    talk("옆 모니터 봐 줘", "<look>2</look>", monitors="1번 메인")
+    assert told() == (0, [f"{MONITORS}: 1번 메인"])
     talk.brain.show("cGljdHVyZQ==", "1번 메인", True)
     assert told() == (1, [f"{MONITORS}: 1번 메인", OTHERS_LEFT])
     talk.brain._on_replied(talk.brain._chat, "<look>1</look>")
