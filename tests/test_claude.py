@@ -178,6 +178,27 @@ def hear(events: list[dict]) -> list[str]:
     return failures
 
 
+def test_translating_uses_no_tools_and_the_same_account(monkeypatch, tmp_path):
+    accounts, started = [], []
+    monkeypatch.setattr(claude_code, "HOME", tmp_path)
+    monkeypatch.setattr(claude_code, "sign_in_problem", accounts.append)
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda command, env, **_: started.append((command, env, os.listdir(tmp_path)))
+    )
+    claude_code.open_chat("너는 모모야.", False)
+    claude_code.open_translation("You are an interpreter.", True)
+    assert accounts == [False, True]
+    (_, talks, _), (command, translates, files) = started
+    assert command[command.index("--tools") + 1] == "" and "--permission-prompt-tool" not in command
+    file = command[command.index("--system-prompt-file") + 1]
+    with open(file, encoding="utf-8") as prompt:
+        assert prompt.read() == "You are an interpreter."
+    assert len([name for name in files if "prompt" in name]) == 2  # Each has its own, as both can start.
+    assert (claude_code.KEY in talks, claude_code.KEY in translates) == (False, True)
+    # Answers are only told late while Claude Code sums them up for itself.
+    assert talks["CLAUDE_CODE_CLASSIFIER_SUMMARY"] == translates["CLAUDE_CODE_CLASSIFIER_SUMMARY"] == "0"
+
+
 def test_no_question_goes_to_an_account_the_user_turned_away_from(monkeypatch):
     opened = []
     monkeypatch.setattr(threading.Thread, "start", lambda thread: opened.append(brain.own_key))

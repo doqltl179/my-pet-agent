@@ -15,6 +15,7 @@ MODEL = "haiku"
 MODEL_FOR_PICTURES = "sonnet"  # Haiku misread Korean screens when it had to answer in Japanese.
 MISSING = "Claude Code가 없어서 대답을 못 해. 설치하고 로그인한 뒤 나를 다시 켜 줘."
 SIGN_IN_HELP = "터미널에서 claude auth login 으로 로그인한 뒤 다시 불러 줘."
+NOT_THE_PLAN = "구독이 아닌 API 키로 연결돼서 멈췄어."
 KEY = "ANTHROPIC_API_KEY"  # The only place a key comes from. The pet neither asks for it nor stores it.
 BACK = "아니면 설정에서 Claude 구독으로 바꿔 줘."
 NO_KEY = f"API 키를 찾지 못했어. 환경 변수 {KEY}에 넣고 나를 다시 켜 줘. 방법은 README에 있어. {BACK}"
@@ -35,6 +36,9 @@ def _environment(own_key: bool) -> dict[str, str]:
     chosen = subscription_only(os.environ)
     if own_key:
         chosen[KEY] = os.environ.get(KEY, "")  # Claude Code uses a key before any sign-in.
+    # Otherwise it sums up every answer for itself, and tells only then, 2 seconds later, that it is done.
+    # This switch is not documented. When it stops working, answers are slow again and nothing else happens.
+    chosen["CLAUDE_CODE_CLASSIFIER_SUMMARY"] = "0"
     return chosen
 
 
@@ -62,10 +66,20 @@ def open_chat(prompt: str, own_key: bool) -> subprocess.Popen:
 
     Raises RuntimeError with a message for the user when the account cannot be used.
     """
+    command = _command(prompt, "chat", own_key, "WebSearch")
+    command += ["--permission-prompt-tool", "stdio"]  # It asks here before every search.
+    return _open(command, own_key)
+
+
+def open_translation(prompt: str, own_key: bool) -> subprocess.Popen:
+    """The same, but it has no tools and answers sooner."""
+    return _open(_command(prompt, "translation", own_key, effort="low"), own_key)
+
+
+def _open(command: list[str], own_key: bool) -> subprocess.Popen:
     return subprocess.Popen(
         [
-            *_command(prompt, "chat", own_key, "WebSearch"),
-            *("--permission-prompt-tool", "stdio"),  # It asks here before every search.
+            *command,
             "--input-format",
             "stream-json",
             "--output-format",
@@ -94,6 +108,16 @@ def _close_input(chat: subprocess.Popen) -> None:
         chat.stdin.close()
 
 
+def problem_in(event: dict, own_key: bool) -> str | None:
+    """What to tell the user when this message of a conversation says that something is wrong."""
+    if event.get("type") == "system" and event.get("apiKeySource", "none") != "none" and not own_key:
+        return NOT_THE_PLAN
+    if event.get("type") == "result" and event.get("is_error"):
+        failed = f"Claude가 대답하지 못했어. {event.get('result') or ''}".strip()
+        return (own_key and key_problem(event)) or failed
+    return None
+
+
 def key_problem(result: dict) -> str | None:
     """What to tell the user when an error in place of an answer is about their API key."""
     said = (result.get("result") or "").lower()
@@ -116,7 +140,7 @@ def ask_once(prompt: str, text: str) -> str:
     return answer["result"].strip()
 
 
-def _command(prompt: str, use: str, own_key: bool, tools: str = "") -> list[str]:
+def _command(prompt: str, use: str, own_key: bool, tools: str = "", effort: str = "medium") -> list[str]:
     if problem := sign_in_problem(
         own_key
     ):  # Checked before every start, because another sign-in may be billed.
@@ -131,7 +155,7 @@ def _command(prompt: str, use: str, own_key: bool, tools: str = "") -> list[str]
             "--model",
             MODEL,
             "--effort",
-            "medium",  # At "low" it often says aloud what it only thinks.
+            effort,  # At "low" the pet often says aloud what it only thinks.
             "--system-prompt-file",
             str(file),
         ),
