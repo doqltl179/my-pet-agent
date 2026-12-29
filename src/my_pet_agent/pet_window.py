@@ -119,7 +119,7 @@ class PetWindow(DesktopWindow):
         self._mood = "sleeping"
         self._mood_began = time.monotonic()
         self._mouth = 0.0
-        self._watching = self._recording = False
+        self._watching = self._recording = self._translating = False
         self._motion = Motion()
         self._grabbed_at = self._pressed_at = None
         self._blink_at = time.monotonic() + 3
@@ -155,8 +155,17 @@ class PetWindow(DesktopWindow):
         self._describe()
         self.update()
 
+    def set_translating(self, on: bool) -> None:
+        """Show the sign that tells the user that the pet hears and translates what this PC plays."""
+        if self._translating and not on:
+            announce(self, "실시간 번역 꺼짐")
+        self._translating = on
+        self._describe()
+        self.update()
+
     def _describe(self) -> None:
         signs = [", 화면 보기 켜짐"] * self._watching + [", 활동 기록 중"] * self._recording
+        signs += [", PC 소리 듣는 중"] * self._translating
         self.setAccessibleDescription(MOOD_NAMES[self._mood] + "".join(signs))
 
     def hop(self) -> None:
@@ -229,6 +238,8 @@ class PetWindow(DesktopWindow):
         self._paint_ears(painter, pose)
         self._paint_body(painter)
         self._paint_face(painter, pose, now)
+        if self._translating:
+            self._paint_headphones(painter)
         painter.restore()
         if self._recording:
             self._paint_notebook(painter)
@@ -293,6 +304,18 @@ class PetWindow(DesktopWindow):
         painter.setBrush(INK)
         painter.drawEllipse(QPointF(pose.look_x, -1), 3.4, 3.4)
         painter.restore()
+
+    def _paint_headphones(self, painter: QPainter) -> None:
+        """They sit on the head, so they move along with it."""
+        for color, width in ((QColor("white"), 11), (INK, 7), (QColor("#7fb8e6"), 3)):
+            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawArc(QRectF(-61, -49, 122, 116), 12 * 16, 156 * 16)
+        for color, width in ((QColor("white"), 6), (INK, 2.6)):  # Readable on dark and light desktops.
+            painter.setPen(QPen(color, width))
+            painter.setBrush(QColor("#7fb8e6"))
+            for side in (-1, 1):
+                painter.drawRoundedRect(QRectF(side * 59 - 8, -14, 16, 32), 7, 7)
 
     def _paint_ears(self, painter: QPainter, pose: Pose) -> None:
         for side, angle in ((-1, pose.left_ear), (1, pose.right_ear)):
@@ -367,7 +390,7 @@ class PetWindow(DesktopWindow):
             painter.drawEllipse(eye + look + QPointF(2.4, 3.2), 1.4, 1.5)
             painter.restore()
         painter.setPen(line)
-        if self._mood == "talking" and self._mouth > 0.08:
+        if self._mood in ("talking", "translating") and self._mouth > 0.08:
             painter.setBrush(QColor("#e8757b"))
             painter.drawEllipse(QPointF(0, 21), 5 + self._mouth * 2, 2 + self._mouth * 7)
         elif self._mood in ("thinking", "searching"):
@@ -393,7 +416,7 @@ class PetWindow(DesktopWindow):
         painter.drawArc(QRectF(x - 12, -10, 24, 24), 110 * 16, 50 * 16)
 
 
-LIVELY = ("listening", "thinking", "looking", "searching", "talking")
+LIVELY = ("listening", "thinking", "looking", "searching", "talking", "translating")
 MOOD_NAMES = {
     "sleeping": "준비 중",
     "resting": "듣지 않는 중",
@@ -403,6 +426,7 @@ MOOD_NAMES = {
     "looking": "화면을 보고 생각하는 중",
     "searching": "웹에서 찾아보는 중",
     "talking": "말하는 중",
+    "translating": "실시간으로 번역하는 중",
 }
 
 

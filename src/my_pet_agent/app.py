@@ -14,8 +14,9 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from my_pet_agent import activity, eyes, memos, models, settings
 from my_pet_agent.brain import Brain, Question, Wishes
-from my_pet_agent.call import answer_to, is_call, is_japanese, is_only_name
-from my_pet_agent.ears import Ears
+from my_pet_agent.call import answer_to, asks_to_stop, is_call, is_japanese, is_only_name
+from my_pet_agent.ears import Ears, PcEars
+from my_pet_agent.live import LiveTranslation
 from my_pet_agent.memories import Memories, Update
 from my_pet_agent.memories import describe as describe_memory
 from my_pet_agent.memories_window import MemoriesWindow
@@ -23,6 +24,7 @@ from my_pet_agent.pet_window import MOOD_NAMES, Bubble, PetWindow, announce, scr
 from my_pet_agent.reminders import LATE, Plan, Reminder, Reminders, describe
 from my_pet_agent.reminders_window import RemindersWindow
 from my_pet_agent.settings_window import SettingsWindow
+from my_pet_agent.translator import Translator
 from my_pet_agent.voice import HUSH, speak
 from my_pet_agent.watcher import FREE, Moment, Watcher
 from my_pet_agent.worker import Worker
@@ -54,10 +56,6 @@ REMINDER_PROBLEMS = {
         "ko": "그 알림을 찾지 못했어. 어떤 알림이야?",
         "ja": "そのお知らせが見つからなかったよ。どのお知らせ？",
     },
-    "looked_up": {
-        "ko": "웹에서 찾아본 다음이라 알림은 지우거나 바꾸지 않았어. 어떤 알림인지 다시 말해 줄래?",
-        "ja": "ウェブで調べたあとだから、お知らせはそのままだよ。どれのことか、もう一度言ってくれる？",
-    },
     "unsaved": {"ko": "알림 목록을 저장하지 못했어.", "ja": "お知らせを保存できなかったよ。"},
 }
 RECORDS = {"ko": "활동 기록", "ja": "活動の記録"}
@@ -66,14 +64,6 @@ RECORD_PROBLEMS = {
     "unclear": {
         "ko": "활동 기록을 켤지 끌지 못 알아들었어. 다시 말해 줄래?",
         "ja": "活動の記録をつけるのか止めるのか、わからなかったよ。もう一度言ってくれる？",
-    },
-    "unsure": {
-        "ko": "활동 기록은 그대로 뒀어. 켜고 싶으면 '활동 기록 켜 줘'라고 말해 줘.",
-        "ja": "活動の記録はそのままだよ。つけたいなら「活動の記録つけて」って言ってね。",
-    },
-    "looked_up": {
-        "ko": "웹에서 찾아본 다음이라 활동 기록은 그대로 뒀어. 다시 말해 줄래?",
-        "ja": "ウェブで調べたあとだから、活動の記録はそのままだよ。もう一度言ってくれる？",
     },
     "ask": {
         "ko": "처음 켤 때는 무엇을 적는지 알려 줘야 해. 화면에 띄운 안내를 읽고 눌러 줘.",
@@ -85,6 +75,16 @@ RECORD_PROBLEMS = {
         "ja": "今は止めたけど保存できなくて、設定を閉じたり私をつけ直したりすると、また記録しちゃうよ。",
     },
 }
+TRANSLATING = {"ko": "실시간 번역", "ja": "同時通訳"}
+HOW_TO_STOP = {  # With and without the microphone.
+    "ko": {True: "멈추려면 '멈춰'라고 하거나 나를 눌러 줘.", False: "멈추려면 나를 누르거나 메뉴에서 꺼 줘."},
+    "ja": {
+        True: "止めるときは「止めて」って言うか、私をクリックしてね。",
+        False: "止めるときは私をクリックするか、メニューで切ってね。",
+    },
+}
+HEARS_THE_PC = {"ko": "이제 PC 소리를 듣고 번역할게.", "ja": "これからPCの音を聞いて訳すね。"}
+TRANSLATION_ENDED = {"ko": "번역을 멈췄어.", "ja": "通訳を止めたよ。"}
 MEMORY = {"ko": "기억", "ja": "覚えたこと"}
 MEMORY_GONE = {"ko": "잊은 기억", "ja": "忘れたこと"}
 MEMORY_PROBLEMS = {
@@ -99,14 +99,6 @@ MEMORY_PROBLEMS = {
     "off": {
         "ko": "지금은 기억하기가 꺼져 있어. 켜려면 나를 오른쪽 클릭해서 '기억'의 '기억하기'를 골라 줘.",
         "ja": "今は覚えないことになってるよ。私を右クリックして、「기억」の「기억하기」を選んでね。",
-    },
-    "looked_up": {
-        "ko": "웹에서 찾아본 다음이라 기억은 그대로 뒀어. 다시 말해 줄래?",
-        "ja": "ウェブで調べたあとだから、記憶はそのままだよ。もう一度言ってくれる？",
-    },
-    "unsure": {
-        "ko": "화면이나 웹을 본 뒤라 기억은 그대로 뒀어. '기억해 줘'라고 말하면 기억할게.",
-        "ja": "画面やウェブを見たあとだから、記憶はそのままだよ。「覚えて」って言ってくれたら覚えるね。",
     },
     "unsaved": {"ko": "기억을 저장하지 못했어.", "ja": "記憶を保存できなかったよ。"},
 }
@@ -124,7 +116,7 @@ NOT_REMEMBERING = "이제 기억하지 않을게. 그동안의 기억은 '기억
 NOT_TURNED_ON = "기억하기를 켜지 못했어."
 NOT_TURNED_OFF = "지금은 껐지만 저장을 못 해서, 나를 다시 켜면 또 기억할 거야."
 LATE_NEWS = {"ko": "늦었지만 알려 줄게.", "ja": "遅くなったけど、お知らせだよ。"}
-LIST_LINES = 5  # The bubble shows no more of them.
+LIST_LINES = 5  # The bubble shows no more of them, except of those that are gone: nobody could look them up.
 AND_MORE = {"ko": "… 그 밖에 {}개", "ja": "… ほかに{}件"}
 TIDY_MS = 60 * 60 * 1000
 REMINDER_SECONDS = 60  # The user may not be looking when it is time.
@@ -155,10 +147,12 @@ NOT_RECORDING = "이제 활동을 기록하지 않을게. 그동안의 기록은
 DELETE_RECORDS = "그동안의 활동 기록을 모두 지울까요?"
 GETTING_READY = "모델을 불러오는 중이야.\n잠깐만 기다려 줘."
 VOICE_IS_BACK = "이제 목소리로 말할 수 있어."
+ASKS = ("?", "？")  # What the pet says ends with one of these when it wants an answer.
 GREETING_WAIT_MS = 1200  # After only the name, wait this long for the rest of the sentence.
 ECHO_MS = 400  # Keep ignoring the microphone until the pet's own voice has faded.
 TALK_ON_MS = 30_000  # No name is needed when the next sentence starts this soon after an answer.
 TALK_ON_WITH_READER_MS = 8_000  # A screen reader talks all the time, and the pet would answer it.
+TALK_ON_TRANSLATING_MS = 8_000  # The translation waits only this long for what the user has to say.
 READER_CHECK_MS = 5000
 READER_CHECKS = 12  # Other programs can turn the signal on, too, so it counts only after a minute.
 SENTENCE_MS = 20_000  # The longest sentence to wait for.
@@ -196,6 +190,7 @@ class Pet(QObject):
         self.ears = Ears()
         self.brain = Brain(self._names)
         self.voice = Worker()
+        self.live = LiveTranslation(PcEars(), Translator())
         self.watcher = Watcher()
         self.settings = SettingsWindow()
         self.reminders = Reminders()
@@ -208,7 +203,8 @@ class Pet(QObject):
         self._monitor = 0  # The one it sees then: the main one until Claude chooses another.
         self._monitors = []  # What it was chosen from.
         self._seen: set[int] = set()  # The monitors Claude has seen for this question.
-        self._may_look = True  # Claude may ask for the screen. A no lasts until a request or sleep.
+        self._may_look = True  # Claude may ask for the screen, for the sentence that it answers now.
+        self._told_not_to_look = False  # Until sleep, or until Claude finds that the user wants it again.
         self._searching = False  # Claude searches the web for the answer.
         self._moment: Moment | None = None  # Claude thinks about what to say first.
         self._words: str | None = None  # They wait until somebody has finished speaking.
@@ -218,6 +214,14 @@ class Pet(QObject):
         self._hearing = False  # Somebody is speaking.
         self._unsaid = 0  # Sentences the voice was given and has not finished.
         self._read_until = 0.0  # When a screen reader is through with the search words.
+        self._unread = ""  # What was only shown and not said. It must stay until `_shown_until`.
+        self._shown_until = 0.0
+        # For live translation: tell how to stop it, once it hears.
+        self._explains = self._hears_the_pc = False
+        self._listens_first = False  # Before it goes on: the user only called, or was asked something.
+        self._translated = False  # When Claude was asked.
+        self._translates_for = ""  # What the user spoke then. It need not be what is told.
+        self._news = ""  # What to tell between two parts of it.
         self._voice_problem = self._brain_problem = self._clip = None
         self._loading: dict[str, tuple[float, float]] = {}
         self._progress = GETTING_READY
@@ -243,6 +247,8 @@ class Pet(QObject):
         self._new_topic = self._start_after_answer = False
         self._listen_again = QTimer(self, singleShot=True)
         self._listen_again.timeout.connect(self._stay_open)
+        self._translation_read = QTimer(self, singleShot=True)  # When the bubble must stay for now.
+        self._translation_read.timeout.connect(self._on_read)
         self._check_reader = QTimer(self, interval=READER_CHECK_MS)
         self._check_reader.timeout.connect(self._look_for_reader)
         self._check_reader.start()
@@ -267,9 +273,13 @@ class Pet(QObject):
         self.brain.failed.connect(self._on_brain_failed)
         self.brain.locked_out.connect(self._on_brain_locked_out)
         self.voice.event.connect(self._on_voice)
+        self.live.loading.connect(lambda done, total: self._on_loading("pc", done, total))
+        self.live.ready.connect(self._on_translation_ready)
+        self.live.say.connect(self._on_translation)
+        self.live.failed.connect(self._on_translation_failed)
         self.watcher.moment.connect(self._on_moment)
         self.watcher.failed.connect(self._on_recording_failed)
-        self.settings.opened.connect(self._stop_conversation)
+        self.settings.opened.connect(self._on_settings_opened)
         self.settings.closed.connect(self._on_settings_closed)
         self.settings.graphics_needed.connect(self._stop_voice)
 
@@ -280,8 +290,12 @@ class Pet(QObject):
         self._listening = self.menu.addAction("듣기", self._toggle_listening)
         self._listening.setCheckable(True)
         self._listening.setChecked(True)
-        self._stop_looking = self.menu.addAction("화면 그만 보기", self._stop_conversation)
+        self._stop_looking = self.menu.addAction(
+            "화면 그만 보기", lambda: self._stop_conversation(but_translate=True)
+        )
         self._stop_looking.setEnabled(False)
+        self._translating = self.menu.addAction("실시간 번역", self._toggle_translating)
+        self._translating.setCheckable(True)
         self.menu.addAction("메모 보기", self._show_memos)
         self.menu.addAction("알림 보기", lambda: _open(self.reminder_list))
         memory = self.menu.addMenu("기억")
@@ -298,7 +312,7 @@ class Pet(QObject):
         self.menu.addSeparator()
         self.menu.addAction("종료", QApplication.quit)
         self.window.menu_wanted.connect(lambda at: self.menu.popup(at))
-        self.window.clicked.connect(self._stop_saying.trigger)  # Nothing happens while that is disabled.
+        self.window.clicked.connect(self._on_clicked)
         self.tray = QSystemTrayIcon(self._icon())
         self._show_signs()
         self.tray.setContextMenu(self.menu)
@@ -321,6 +335,7 @@ class Pet(QObject):
 
     def close(self) -> None:
         self.watcher.stop()
+        self.live.stop()
         self.ears.stop()
         self.voice.stop()
         self.brain.close()
@@ -329,7 +344,7 @@ class Pet(QObject):
 
     def _on_loading(self, who: str, done: float, total: float) -> None:
         self._loading[who] = done, total
-        if not self._listening.isChecked():  # Told to rest, so it stays quiet about this, too.
+        if not (self._listening.isChecked() or self.live.on):  # Told to rest, so it is quiet about this, too.
             return
         if not self._bubble_is_free():
             return
@@ -392,10 +407,19 @@ class Pet(QObject):
 
     def _on_ears_failed(self, reason: str) -> None:
         self._listening.setChecked(False)
+        problem = f"{reason} 확인한 뒤 나를 껐다가 다시 켜 줘."
+        if self.live.on:  # That hears the PC and not the microphone, so it goes on.
+            self.ears.stop()
+            self._refresh()
+            problem = f"{problem} 번역은 계속할게. {HOW_TO_STOP['ko'][False]}"
+            self.tray.showMessage(self._names["ko"], problem)
+            self._explains = False  # That just did.
+            self._tell_in_between(problem)
+            return
         if self.state == "open":
             self._rest("마이크나 음성 인식에 문제가 생김")
         self._stop_listening()
-        self.bubble.say(f"{reason} 확인한 뒤 나를 껐다가 다시 켜 줘.")
+        self.bubble.say(problem)
 
     def _start_voice(self) -> None:
         self._stop_voice()
@@ -405,7 +429,7 @@ class Pet(QObject):
 
     def _stop_voice(self) -> None:
         self._voice_ready = False
-        self._unsaid = 0
+        waits, self._unsaid = self._unsaid, 0
         self.voice.stop()
         if self._loading.pop("voice", None) and self.bubble.text == self._progress:
             # This download has stopped, so its numbers must not stay on the screen.
@@ -415,6 +439,8 @@ class Pet(QObject):
                 self._say_it_loads()
         if self.state == "talking":
             self._show_only()
+        elif self.state == "translating" and waits:
+            self._show_translation()
 
     def _say_hello(self) -> None:
         listening = self._listening.isChecked()
@@ -458,7 +484,7 @@ class Pet(QObject):
             mood = "searching"
         elif self.state == "thinking" and self._watching:
             mood = "looking"
-        elif self.state in ("thinking", "talking"):
+        elif self.state in ("thinking", "talking", "translating"):
             mood = self.state
         elif not self._may_listen():
             mood = "resting"
@@ -492,20 +518,26 @@ class Pet(QObject):
         if self._may_listen() and is_call(text):
             self._drop_moment()  # The user comes first.
         self._say_what_waits()
+        if self.live.on and self.state in ("translating", "open") and asks_to_stop(text):
+            self._stop_translating()
+            return
         # A sentence can arrive after the user turned listening off.
-        if not self._may_listen() or self.state not in ("idle", "open"):
+        if not self._may_listen() or self.state not in ("idle", "open", "translating"):
             return
-        if self.state == "idle" and not is_call(text):
-            return
-        if self.state == "idle":
-            self._quiet_until = datetime.min
+        if self.state != "open":
+            if not is_call(text):  # Somebody else says it, or it comes out of the speakers.
+                return
+            self._quiet_until, self._name_needed = datetime.min, False
             self.window.hop()
             # Calling only the name starts the timer again, so what was found then still counts.
             paused = FORGET_MS - self._forget.remainingTime() > NEW_TOPIC_MS
             self._new_topic = self._forget.isActive() and (self._new_topic or paused)
+            if self.state == "translating":
+                self._pause_translating()
         self.ears.language = language
         self._talked = True
         if is_only_name(text):
+            self._listens_first = True
             self._stay_open()
             self._greet.start()
             return
@@ -521,7 +553,9 @@ class Pet(QObject):
         self._seen = {self._monitor} if picture else set()
         may_look = self._may_look and self._sees_more()
         known = {"reminders": self.reminders.for_claude(), "reminded": self._reminded}
-        known["recording"] = self.watcher.recording
+        self._translated = self.live.on
+        known["recording"], known["translating"] = self.watcher.recording, self._translated
+        known["told_not_to_look"] = self._told_not_to_look
         known["memories"] = self.memories.for_claude() if self._remembering.isChecked() else ""
         known["monitors"] = eyes.for_claude(self._monitor if picture else None)
         self.brain.ask(Question(text, language, picture, self._new_topic, may_look, **known))
@@ -529,12 +563,14 @@ class Pet(QObject):
 
     def _look(self, text: str) -> str | None:
         """A picture of the screen, but only from a request to look until the end of that conversation."""
-        if eyes.asks_to_stop(text):
+        self._may_look = not eyes.refuses_to_show(text)
+        if not self._may_look:
+            self._stop_watching()
+        elif eyes.asks_to_stop(text):
             self._watch(False)
-            self._may_look = self._may_look and not eyes.refuses_to_show(text)
         elif eyes.asks_to_look(text):
             self._watch(True)
-            self._may_look = True
+            self._told_not_to_look = False
         if self._may_look and eyes.names_a_monitor(text) and len(eyes.monitors()) > 1:
             return None  # Claude chooses the monitor first, so no other one is sent.
         if self._monitors != eyes.monitors():  # One came or went, so the number may mean another one.
@@ -554,6 +590,7 @@ class Pet(QObject):
             self.brain.refuse_to_show()
             return
         self._monitor, self._monitors = monitor, monitors
+        self._told_not_to_look = False
         self._watch(True)
         self._refresh()
         self._say_it_looks()
@@ -568,6 +605,10 @@ class Pet(QObject):
         other = LOOKING_AT[language].format(eyes.side(self._monitor, language))
         self.bubble.say(other if self._monitor else LOOKING[language])
 
+    def _stop_watching(self) -> None:
+        self._watch(False)
+        self._told_not_to_look = True
+
     def _watch(self, on: bool) -> None:
         self._watching = on
         self._stop_looking.setEnabled(on)
@@ -577,12 +618,15 @@ class Pet(QObject):
             self.brain.forget_picture()
 
     def _show_signs(self) -> None:
-        """The user can always see that the pet looks at the screen, and that it records."""
-        recording = self.watcher.recording
+        """The user can always see that the pet looks at the screen, records, or hears what the PC plays."""
+        recording, translating = self.watcher.recording, self.live.on
         self._recording.setChecked(recording)
+        self._translating.setChecked(translating)
         self.window.set_watching(self._watching)
         self.window.set_recording(recording)
+        self.window.set_translating(translating)
         signs = ["화면 보기 켜짐"] * self._watching + ["활동 기록 중"] * recording
+        signs += ["실시간 번역 중"] * translating
         self.tray.setToolTip(": ".join([self._names["ko"], *([", ".join(signs)] if signs else [])]))
 
     def _on_moment(self, moment: Moment) -> None:
@@ -620,6 +664,163 @@ class Pet(QObject):
         self._reply(words, aloud=not screen_reader_running())
         self._name_needed = moment.kind in TOO_LONG  # What a game or video says is not for Claude.
 
+    # Live translation
+
+    def _translate_as_wished(self, wish: str) -> tuple[str, str]:
+        """What to say when it went wrong, and what the bubble shows."""
+        language = self.ears.language
+        into = wish if wish in TRANSLATING else language
+        if not self.live.on and wish == "off":
+            return "", ""
+        if wish == "off":
+            self._end_translation()
+            return "", f"\n\n{TRANSLATING[language]}: {ON_OFF[language][False]}"
+        if self.live.on:
+            if wish == "on" and language == self._translates_for:
+                return "", ""  # Another language that the user has chosen stays.
+            self._translates_for = language
+            if into != self.live.language:
+                self.live.turn_to(into)
+            return "", ""
+        if self._translated or not self._may_listen():  # The user stopped it while Claude was thinking.
+            return TRANSLATION_ENDED[language], ""
+        self._start_translating(into, explains=False)  # The bubble does it already.
+        return "", f"\n\n{TRANSLATING[language]}: {ON_OFF[language][True]}\n{HOW_TO_STOP[language][True]}"
+
+    def _toggle_translating(self) -> None:
+        if self.live.on:
+            self._stop_translating()
+            return
+        self._drop_moment()
+        self._start_translating(self.ears.language, explains=True)
+        if self.state == "translating":
+            self._say_it_loads()
+
+    def _start_translating(self, language: str, explains: bool) -> None:
+        """Hear and translate at once, but say it only after the answer that is on its way."""
+        self._explains, self._hears_the_pc = explains, False
+        self._translates_for = self.ears.language
+        self.live.start(language)
+        if self.state in ("thinking", "talking"):
+            self.live.wait()
+        else:
+            self._go_on_translating()
+        self._show_signs()
+
+    def _pause_translating(self) -> None:
+        """The user calls. After the answer it goes on with all that was heard meanwhile."""
+        self.live.wait()
+        self._translation_read.stop()
+        if self._unsaid:
+            self.voice.send(HUSH)
+
+    def _go_on_translating(self) -> None:
+        self._listens_first = False
+        for timer in (self._greet, self._talk_on):
+            timer.stop()
+        self._watch(False)
+        self._set_state("translating")
+        self._let_it_be_read()
+
+    def _let_it_be_read(self) -> None:
+        """With a voice, go on at once and keep what is unread below the parts. Otherwise wait."""
+        left = self._shown_until - time.monotonic()
+        if left > 0 and (not self._voice_ready or screen_reader_running()):
+            self.live.wait()
+            self._translation_read.start(int(left * 1000))
+        else:
+            self._tell_next()
+
+    def _on_read(self) -> None:
+        self._shown_until = 0.0
+        self._tell_next()
+
+    def _still_unread(self) -> str:
+        return self._unread if time.monotonic() < self._shown_until else ""
+
+    def _is_telling(self) -> bool:
+        """Something is being said, or has to stay in the bubble because no voice said it."""
+        return self._unsaid > 0 or self._translation_read.isActive()
+
+    def _tell_in_between(self, news: str) -> None:
+        self._news = f"{self._news}\n\n{news}" if self._news else news
+        if self.state == "translating" and not self._is_telling():
+            self._tell_next()
+
+    def _tell_next(self) -> None:
+        """What was in the bubble is done or stays below, so the next part may take its place."""
+        self._look_for_reminders()
+        if self.state != "translating":
+            return
+        news, self._news = self._news, ""
+        if self._explains and self._hears_the_pc:
+            self._explains, language = False, self.ears.language
+            how = f"{HEARS_THE_PC[language]} {HOW_TO_STOP[language][self._may_listen()]}"
+            news = f"{news}\n\n{how}" if news else how
+        if not news:
+            self.live.said()
+            return
+        news += self._still_unread()
+        reading = reading_seconds(news)
+        self.bubble.say(news, reading)
+        self._unread, self._shown_until = f"\n\n{news}", time.monotonic() + reading
+        self._let_it_be_read()
+
+    def _on_translation_ready(self) -> None:
+        self._loading.pop("pc", None)
+        self._hears_the_pc = True
+        if self._bubble_is_free():  # Also after a long download that hid what the answer said about it.
+            self._explains = True
+        if self._explains and self.state == "translating" and not self._is_telling():
+            self._tell_next()
+
+    def _on_translation(self, text: str) -> None:
+        self._answer, self._memo = text, self._still_unread()
+        if self._voice_ready:
+            self.bubble.say(text + self._memo, aloud=True)
+            self._say(text)
+        else:
+            self._show_translation()
+
+    def _show_translation(self) -> None:
+        """Without a voice, the next part comes when this one can have been read."""
+        shown = self._answer + self._memo
+        reading = reading_seconds(shown)
+        self.bubble.say(shown, reading + ANSWER_SECONDS)
+        self._translation_read.start(int(reading * 1000))
+
+    def _on_translation_failed(self, reason: str) -> None:
+        self._stop_translating(f"{TRANSLATION_ENDED[self.ears.language]} {reason}")
+
+    def _on_clicked(self) -> None:
+        if self.live.on:
+            self._stop_translating()
+        else:
+            self._stop_saying.trigger()  # Nothing happens while that is disabled.
+
+    def _stop_translating(self, problem: str = "") -> None:
+        if self.state == "translating" or (self.state == "open" and not problem):
+            self._rest("실시간 번역을 멈춤")
+        else:
+            self._end_translation()
+        if problem:
+            self._tell(problem)
+        elif self.state == "idle":  # A screen reader has said it already, because the sign is gone.
+            self.bubble.say(TRANSLATION_ENDED[self.ears.language], 3, aloud=True)
+
+    def _end_translation(self) -> None:
+        """At once, in the middle of a word. Only an answer or a reminder is still said."""
+        self.live.stop()
+        self._explains, self._news = False, ""
+        self._translation_read.stop()
+        self._loading.pop("pc", None)
+        if self.state == "translating":
+            self.bubble.hide()
+            self._shown_until = 0.0
+            if self._unsaid:
+                self.voice.send(HUSH)
+        self._show_signs()
+
     def _say_what_waits(self) -> None:
         if self._words is not None:
             self._end_moment(self._words)
@@ -651,12 +852,15 @@ class Pet(QObject):
             self._end_moment(text)
         else:
             self._drop_reminded()
+            self._listens_first = self.live.on and text.endswith(ASKS)
             self._reply(text)
 
     def _on_wished(self, text: str, wishes: Wishes) -> None:
         self._brain_problem = None
         self._drop_reminded()
-        done = []
+        translated, done = self.live.on, []
+        if wishes.stop_looking:
+            self._stop_watching()
         if wishes.update:
             done.append(self._learn(wishes.update))
         if wishes.plan:
@@ -665,9 +869,14 @@ class Pet(QObject):
             done.append(self._switch_recording(wishes.record))
         if wishes.memo:
             done.append(self._keep_memo(wishes.memo))
+        if wishes.translate:
+            done.append(self._translate_as_wished(wishes.translate))
         problems = " ".join(problem for problem, _ in done if problem)
         if wishes.sleep and not problems:  # Most problems end with a question to the user.
             self._quiet_until = datetime.now() + QUIET
+            if wishes.translate in ("", "off"):
+                self._end_translation()
+        self._listens_first = translated and (problems or text).endswith(ASKS)
         self._reply(problems or text, "".join(shown for _, shown in done))
 
     def _keep_memo(self, memo: str) -> tuple[str, str]:
@@ -721,7 +930,7 @@ class Pet(QObject):
     def _list(self, title: dict[str, str], entries: list[str]) -> str:
         language = self.ears.language
         lines = [f"{title[language]}: {entry}" for entry in entries]
-        if len(lines) > LIST_LINES:
+        if len(lines) > LIST_LINES and title not in (MEMORY_GONE, REMINDER_GONE):
             lines[LIST_LINES:] = [AND_MORE[language].format(len(lines) - LIST_LINES)]
         return "\n\n" + "\n".join(lines) if lines else ""
 
@@ -736,12 +945,15 @@ class Pet(QObject):
             return
         if self.state == "open" and (self._hearing or self._greet.isActive()):
             return
+        if self.state == "translating" and (self._is_telling() or time.monotonic() < self._shown_until):
+            return  # The user can stop it until this part ends, and read what is below it.
         speaks = self._voice_ready or self._voice_problem or not self.voice.running
         hears = self._ears_ready or not self._listening.isChecked()  # The user may want to answer.
         if not (speaks and hears) and time.monotonic() - self._due_since < REMINDER_WAIT_SECONDS:
             return
         if due := self.reminders.take_due(now):
             self._drop_moment()  # Nobody waits for what it wanted to say first.
+            self.live.wait()
             self._remind(due, now)
 
     def _remind(self, due: list[Reminder], now: datetime) -> None:
@@ -787,17 +999,19 @@ class Pet(QObject):
         if self._unsaid:
             self.voice.send(HUSH)  # The rest happens when the voice has finished.
         else:
-            self._listen_after(reading)
+            self._listen_after(reading, self._memo)
 
     def _show_only(self) -> None:
         self.window.set_mouth(0)
         shown = self._answer + self._memo
         reading = reading_seconds(shown)
         self.bubble.say(shown, reading + self._answer_seconds)
-        self._listen_after(reading)
+        self._listen_after(reading, shown)
 
-    def _listen_after(self, reading: float) -> None:
+    def _listen_after(self, reading: float, unread: str) -> None:
         """Listen again, but not while a screen reader says the text aloud: the pet must not answer that."""
+        self._unread = f"\n\n{unread.strip()}" if unread else ""
+        self._shown_until = time.monotonic() + (reading if unread else 0)
         left = max(0, self._read_until - time.monotonic()) + reading
         self._listen_again.start(max(int(left * 1000) if screen_reader_running() else 0, ECHO_MS))
 
@@ -818,6 +1032,10 @@ class Pet(QObject):
         elif name == "finished":
             self._unsaid -= 1
             self.window.set_mouth(0)  # It may have been stopped in the middle of a word.
+            if self.state == "translating" and not self._unsaid:
+                self.bubble.say(self._answer + self._memo, ANSWER_SECONDS, aloud=True)
+                self._tell_next()
+                return
             if self.state != "talking" or self._unsaid:  # "찾아볼게!" ended, and the answer comes next.
                 return
             shown = self._answer + self._memo
@@ -827,18 +1045,23 @@ class Pet(QObject):
                 self.bubble.say(shown, max(reading, self._answer_seconds), aloud=True)
                 if self._memo:
                     announce(self.bubble, self._memo.strip())
-            self._listen_after(reading)
+            self._listen_after(reading, self._memo)
         elif name == "failed":
             self._voice_ready = False
-            self._unsaid = 0
+            waits, self._unsaid = self._unsaid, 0
             self._voice_problem = str(value)
             self._loading.pop("voice", None)
             if self.state == "talking":
                 self._show_only()
-            elif self._greeted:
-                problem = f"목소리를 못 내게 됐어. 글로만 답할게. {value}"
-                self.bubble.say(problem, reading_seconds(problem))
+            elif self.state == "translating" and waits:
+                self._show_translation()
+            problem = f"목소리를 못 내게 됐어. 글로만 답할게. {value}"
+            if self.live.on:
+                self._tell_in_between(problem)
                 self._ears_news_waits = False  # This matters more.
+            elif self._greeted and self.state != "talking":
+                self.bubble.say(problem, reading_seconds(problem))
+                self._ears_news_waits = False
             self._say_hello()
 
     def _on_brain_locked_out(self, reason: str) -> None:
@@ -854,6 +1077,7 @@ class Pet(QObject):
         if self._moment:  # The user asked nothing, so there is nothing to explain.
             self._end_moment()
             return
+        self._listens_first = self.live.on
         if self._searching and self._voice_ready:  # It promised aloud to look it up.
             self._reply(SEARCH_FAILED[self.ears.language], f"\n\n{reason}")
             return
@@ -868,6 +1092,9 @@ class Pet(QObject):
             self.brain.start()
         if self._talked:  # Otherwise reminders could keep an old conversation and its pictures forever.
             self._forget.start()
+        if self.live.on and not (self._listens_first and self._may_listen()):
+            self._go_on_translating()
+            return
         if not self._may_listen():
             self._rest("듣기가 꺼져 있거나 설정 창이 열려 있음")
             return
@@ -879,6 +1106,8 @@ class Pet(QObject):
             return
         self._less_time = self._reader_seen >= READER_CHECKS
         talk_on = TALK_ON_WITH_READER_MS if self._less_time else TALK_ON_MS
+        if self.live.on:
+            talk_on = TALK_ON_TRANSLATING_MS
         self._open_until = time.monotonic() + talk_on / 1000
         self._talk_on.start(talk_on)
         self._set_state("open")
@@ -887,16 +1116,20 @@ class Pet(QObject):
         self._reader_seen = self._reader_seen + 1 if screen_reader_running() else 0
 
     def _fall_asleep(self) -> None:
+        if self.live.on:
+            self._go_on_translating()
+            return
         reader = ", 화면 낭독기 때문에 8초만 기다림" if self._less_time else ""
         self._rest(f"말이 없었음{reader}")
         announce(self.window, MOOD_NAMES["dozing"])  # Not everybody sees that it dozes.
 
     def _rest(self, why: str) -> None:
+        self._end_translation()
         slept = self.state == "idle"
         for timer in (self._greet, self._talk_on, self._listen_again):
             timer.stop()
         self._watch(False)
-        self._may_look = True
+        self._told_not_to_look = False
         self._name_needed = False
         self._set_state("idle")
         if not slept:  # Nothing that was said goes in here.
@@ -908,6 +1141,10 @@ class Pet(QObject):
     def _on_tray(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self.menu.popup(QCursor.pos())
+
+    def _on_settings_opened(self) -> None:
+        self._stop_conversation()
+        self._translating.setEnabled(False)  # The account and the voice may change.
 
     def _open_settings(self) -> None:
         _open(self.settings)
@@ -1013,6 +1250,7 @@ class Pet(QObject):
 
     def _on_settings_closed(self, name_problems: dict[str, str]) -> None:
         QTimer.singleShot(ECHO_MS, self._on_settings_gone)
+        self._translating.setEnabled(True)
         self.watcher.start()  # With the new limits.
         self._show_signs()
         loads = not self.voice.running or settings.chosen_voice() != self._clip
@@ -1068,16 +1306,21 @@ class Pet(QObject):
         self.ears.stop()
         self._stop_conversation()
 
-    def _stop_conversation(self) -> None:
+    def _stop_conversation(self, but_translate: bool = False) -> None:
         """Stop waiting for more, but let an answer that is on its way finish."""
         self._drop_moment()
         if self.state == "thinking" and self._watching and not self._searching:
             self.bubble.say("…", aloud=True)
         self._watch(False)
-        self._may_look = self.state == "idle"  # Asleep, there is nothing to say no to.
-        if self.state == "open":
+        self._may_look = False  # Also not for the answer that is on its way.
+        self._told_not_to_look = self.state != "idle"  # Asleep, there is nothing to say no to.
+        if but_translate and self.live.on:
+            self._refresh()
+            return
+        if self.state in ("open", "translating"):
             self._rest("설정이나 메뉴에서 대화를 멈춤")
         else:
+            self._end_translation()
             self._refresh()
 
     def _icon(self) -> QIcon:

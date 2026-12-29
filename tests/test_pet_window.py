@@ -108,3 +108,17 @@ def drag(pet, start, *steps):
     for step in steps:  # The window moves along, so the mouse is always at the same place in it.
         QTest.mouseMove(pet, start + step)
     QTest.mouseRelease(pet, Qt.MouseButton.LeftButton, pos=start)
+
+
+def test_everybody_can_tell_that_the_pet_hears_the_pc(monkeypatch):
+    told = []
+    monkeypatch.setattr(pet_window, "announce", lambda _, words: told.append(words))
+    pet = PetWindow("모모")
+    before = pet.grab().toImage()
+    pet.set_translating(True)
+    assert "PC 소리 듣는 중" in pet.accessibleDescription()
+    assert pet.grab().toImage() != before
+    pet.set_translating(False)
+    pet.set_translating(False)
+    assert "PC 소리" not in pet.accessibleDescription()
+    assert told.count("실시간 번역 꺼짐") == 1

@@ -1,6 +1,16 @@
+import time
+
 import pytest
 
-from my_pet_agent.call import after_the_call, answer_to, is_call, is_japanese, is_only_name, spoken_language
+from my_pet_agent.call import (
+    after_the_call,
+    answer_to,
+    asks_to_stop,
+    is_call,
+    is_japanese,
+    is_only_name,
+    spoken_language,
+)
 
 
 @pytest.mark.parametrize(
@@ -134,3 +144,97 @@ def test_peach_is_only_a_call_when_the_name_sounds_like_it():
 )
 def test_the_rest_of_a_sentence_after_the_call(text, rest):
     assert after_the_call(text) == rest
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "멈춰!",
+        "멈추어.",
+        "멈춰 주세요",
+        "모모 멈춰?",
+        "멈춰, 모모야",
+        "번역 멈춰 줘",
+        "통역 좀 멈춰 줄래?",
+        "번역 그만해.",
+        "그만 그만",
+        "이제 그만해 줘",
+        "번역 꺼 줘",
+        "번역 끝",
+        "번역을 멈춰 줘",
+        "번역은 이제 그만",
+        "통역을 꺼 줘",
+        "번역하는 거 멈춰 줘",
+        "멈춰 봐",
+        "잠깐만 멈춰 봐",
+        "그만 번역해",
+        "그만 좀 해",
+        "그만 말해 줘",
+        "이제 그만해도 돼",
+        "번역 좀 꺼 줘",
+        "번역 이제 꺼 줘",
+        "번역은 이제 됐어",
+        "번역 이제 안 해도 돼",
+        "스톱",
+        "止めて",
+        "とめてよ",
+        "やめて",
+        "もうやめて",
+        "モモ、やめて",
+        "ストップ",
+        "翻訳を止めて",
+        "翻訳やめてください",
+        "翻訳終わり",
+    ],
+)
+def test_somebody_asks_to_stop(text):
+    assert asks_to_stop(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "모모야",
+        "이제",
+        "번역",
+        "끝",
+        "꺼 줘",
+        "번역을",
+        "번역해 봐",
+        "번역하는 거 좋아",
+        "번역 좀 해 줘",
+        "이제 됐어",
+        "잠깐만",
+        "이제 그만 봐",
+        "그만 좀 봐",
+        "그만큼",
+        "안 멈춰",
+        "멈추지 마",
+        "차가 멈췄어",
+        "그만두고 싶어서 회사에 말했어",
+        "め",
+        "だめ",
+        "めて",
+        "止めた",
+        "止めないで",
+        "やめてほしくない",
+    ],
+)
+def test_somebody_does_not_ask_to_stop(text):
+    """The microphone hears more than orders, and live translation has to go on."""
+    assert not asks_to_stop(text)
+
+
+@pytest.mark.parametrize(
+    "words", ["그만 좀 ", "그만 번역 ", "번역 좀 멈춰 봐 ", "もう翻訳を止めて", "止めていいよね"]
+)
+def test_a_long_sentence_does_not_hold_the_pet_up(words):
+    began = time.perf_counter()
+    assert not asks_to_stop(words * 24 + "왜 이래")
+    assert time.perf_counter() - began < 0.5
+
+
+def test_the_pet_is_told_to_stop_by_its_own_name():
+    answer_to({"ko": "초코", "ja": "チョコ"})
+    assert asks_to_stop("초코야, 멈춰") and asks_to_stop("チョコちゃん、止めて")
+    assert not asks_to_stop("모모야, 멈춰")

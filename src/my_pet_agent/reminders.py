@@ -36,7 +36,7 @@ class Plan:
 
     add: list[Reminder] = field(default_factory=list)
     remove: set[int] = field(default_factory=set)
-    problem: str = ""  # "past", "unclear", "unknown" or "looked_up"; then nothing may be changed.
+    problem: str = ""  # "past", "unclear" or "unknown"; then nothing may be changed.
 
 
 def split(answer: str, now: datetime) -> tuple[str, Plan | None]:

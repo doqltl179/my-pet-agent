@@ -5,11 +5,12 @@ import functools
 import os
 import re
 import time
-import uuid
 import winreg
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
+
+from my_pet_agent.com import Com, id_of, pointer_to
 
 BROWSERS = (
     *("chrome", "chromium", "msedge", "firefox", "whale", "brave", "opera", "vivaldi"),
@@ -157,39 +158,12 @@ def _program(process: int) -> str:
     return path.value if known else ""
 
 
-class _Com:
-    """A Windows object whose methods are called by their place in the interface."""
-
-    def __init__(self, pointer: ctypes.c_void_p) -> None:
-        self._pointer = pointer
-        self._methods = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-
-    def get(self, place: int, *given, gives: type = ctypes.c_void_p):
-        """Raises OSError when the method fails."""
-        result = gives()
-        kinds = (type(value) for value in given)
-        method = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *kinds, ctypes.POINTER(gives))
-        method(self._methods[place])(self._pointer, *given, ctypes.byref(result))
-        return _Com(result) if gives is ctypes.c_void_p else result.value
-
-    def __del__(self) -> None:
-        ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(self._methods[2])(self._pointer)
-
-
-def _id(text: str) -> ctypes.Array:
-    return ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
-
-
-def _pointer_to(buffer: ctypes.Array) -> ctypes.c_void_p:
-    return ctypes.c_void_p(ctypes.addressof(buffer))
-
-
 DEVICES, DEVICES_INTERFACE = (
-    _id("BCDE0395-E52F-467C-8E3D-C4579291692E"),
-    _id("A95664D2-9614-4F35-A746-DE8DB63617E6"),
+    id_of("BCDE0395-E52F-467C-8E3D-C4579291692E"),
+    id_of("A95664D2-9614-4F35-A746-DE8DB63617E6"),
 )
-SESSION_MANAGER = _id("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
-SESSION_WITH_PROCESS = _id("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+SESSION_MANAGER = id_of("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
+SESSION_WITH_PROCESS = id_of("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
 
 
 def _microphone_users() -> set[int]:
@@ -201,15 +175,15 @@ def _microphone_users() -> set[int]:
     ctypes.OleDLL("ole32").CoCreateInstance(
         DEVICES, None, ALL_CONTEXTS, DEVICES_INTERFACE, ctypes.byref(pointer)
     )
-    microphones = _Com(pointer).get(3, ctypes.c_int(CAPTURE), wintypes.DWORD(ACTIVE))
+    microphones = Com(pointer).get(3, ctypes.c_int(CAPTURE), wintypes.DWORD(ACTIVE))
     users = set()
     for number in range(microphones.get(3, gives=wintypes.UINT)):
         microphone = microphones.get(4, wintypes.UINT(number))
         nothing = ctypes.c_void_p()
-        manager = microphone.get(3, _pointer_to(SESSION_MANAGER), wintypes.DWORD(ALL_CONTEXTS), nothing)
+        manager = microphone.get(3, pointer_to(SESSION_MANAGER), wintypes.DWORD(ALL_CONTEXTS), nothing)
         sessions = manager.get(5)
         for index in range(sessions.get(3, gives=ctypes.c_int)):
             session = sessions.get(4, ctypes.c_int(index))
             if session.get(3, gives=ctypes.c_int) == ACTIVE:
-                users.add(session.get(0, _pointer_to(SESSION_WITH_PROCESS)).get(14, gives=wintypes.DWORD))
+                users.add(session.get(0, pointer_to(SESSION_WITH_PROCESS)).get(14, gives=wintypes.DWORD))
     return users
