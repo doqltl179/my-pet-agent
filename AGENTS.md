@@ -56,7 +56,7 @@ Each line's full rule lives on the linked page.
 ## This Project
 
 - Project: **my-pet-agent** — Always-on Windows desktop pet that watches the user's own PC activity, keeps it on the PC, and speaks up first with suggestions, overuse reminders, and small talk; for the author and anyone who installs it.
-- Kit: version 2.0.0, `.ai/kit/` (read-only here). CLI: `python .ai/kit/tools/agentkit.py <sync|check|capacity|freshness|excerpt|stamp|new|update>`
+- Kit: version 3.0.0, `.ai/kit/` (read-only here). CLI: `python .ai/kit/tools/agentkit.py <sync|check|capacity|freshness|excerpt|stamp|new|update>`
 - Overlay: `.ai/project/` · Owners and skills: `.ai/generated/catalog.md` · Project wiki: `.ai/project/wiki/README.md` · Lessons: `.ai/project/lessons.md`
 - Human-facing language: `ko`
 
